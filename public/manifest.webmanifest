@@ -1,0 +1,2 @@
+{ "name": "Mars Crypto Colony", "short_name": "Mars Colony", "start_url": "./", "display": "fullscreen", "orientation": "portrait", "background_color": "#d9683c", "theme_color": "#d9683c",
+  "icons": [{ "src": "icon-192.png", "sizes": "192x192", "type": "image/png" }] }
