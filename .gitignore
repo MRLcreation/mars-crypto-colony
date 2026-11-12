@@ -1,0 +1,8 @@
+node_modules
+dist
+screenshots/steps
+screenshots/video
+*.zip
+verifier/node_modules
+verifier/credited.json
+.env*

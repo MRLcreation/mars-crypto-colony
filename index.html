@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no" />
+<meta name="theme-color" content="#d9683c" />
+<meta name="description" content="Mars Crypto Colony — build a Web3 crypto farming colony on Mars. Farm, produce, deliver by drone, mine MARS, collect NFTs and top up with USDT." />
+<meta property="og:title" content="Mars Crypto Colony" />
+<meta property="og:image" content="./assets/keyart.webp" />
+<link rel="icon" href="./icon-192.png" />
+<link rel="apple-touch-icon" href="./icon-192.png" />
+<link rel="manifest" href="./manifest.webmanifest" />
+<title>Mars Crypto Colony</title>
+</head>
+<body>
+<canvas id="world"></canvas>
+<div id="hud"></div>
+<div id="quests"></div>
+<div id="side"></div>
+<div id="tutorial"></div>
+<button id="buildBtn" data-a="build" aria-label="Build"></button>
+<nav id="nav"></nav>
+<div id="placebar"></div>
+<div id="toasts"></div>
+<div id="scrim"></div>
+<div id="sheet" class="sheet"></div>
+<div id="cine"></div>
+<div id="splash">
+  <div class="splash-bg"></div>
+  <div class="splash-art">
+    <img src="./assets/keyart.webp" alt="Mars Crypto Colony" />
+    <button id="play">PLAY</button>
+  </div>
+  <div class="splash-foot">
+    <div class="load"><i id="load-bar"></i></div>
+    <div class="badges"><span>🌾 Farm</span><span>⛏️ Mine MARS</span><span>💎 NFTs</span><span>💵 USDT</span></div>
+    <small>A Web3 farming adventure · MRL Creation</small>
+  </div>
+</div>
+<script type="module" src="/src/main.ts"></script>
+</body>
+</html>
