@@ -1,0 +1,8 @@
+{
+  "name": "mcc-telegram-bot",
+  "private": true,
+  "type": "module",
+  "description": "Optional /start bot for the Mars Crypto Colony Telegram Mini App. No dependencies.",
+  "scripts": { "start": "node bot.mjs" },
+  "engines": { "node": ">=18" }
+}
