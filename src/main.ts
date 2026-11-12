@@ -2,20 +2,30 @@ import '@fontsource/lilita-one/latin-400.css';
 import '@fontsource/baloo-2/latin-500.css';
 import '@fontsource/baloo-2/latin-700.css';
 import './style.css';
-import { initWorld, loadImages, frame, w2s, objCenter } from './world';
+import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm } from './world';
 import { buildHud, tick, tutRender, updateHud } from './game';
-import { S, save, fillOrders, ensureDaily, DEBUG } from './state';
+import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY } from './state';
+import { initTelegram, inTelegram, startParam, tgUser, cloudLoad } from './telegram';
+import { initTon } from './ton';
 import { tryAutoConnect, resumePending } from './wallet';
 import { sfx } from './sound';
 
 const SPRITES = ['bakery', 'bread', 'carrot', 'carrot_grow', 'cheese', 'coin', 'colonist_eng', 'colonist_sci', 'corn', 'corn_grow', 'dairy', 'g_planet', 'goat', 'golden', 'greenhouse',
   'habitat', 'hf_combat', 'hf_datacenter', 'hf_dome', 'hf_drone', 'hf_hero', 'hf_robot', 'hf_rocket', 'hf_tank', 'hq', 'juice', 'juicer', 'land', 'milk', 'mining', 'pen', 'plot', 'rocks',
-  'rover', 'ship_rare', 'shuttle', 'spaceport', 'sprout', 'token', 'usdt', 'warehouse', 'wheat', 'wheat_grow'];
+  'rover', 'ship_rare', 'shuttle', 'spaceport', 'sprout', 'token', 'usdt', 'warehouse', 'wheat', 'wheat_grow', 'sky', 'i_lock', 'i_pin', 'i_hand', 'i_sickle', 'i_seedbag', 't_sign', 't_lamp', ...DECO_SPRITES];
 
-const ref = new URLSearchParams(location.search).get('ref'); if (ref) localStorage.setItem('mcc_ref_from', ref);
+initTelegram(); // no-op outside Telegram
+// Referrals: ?ref=CODE on the web, startapp=ref_<telegramId> inside Telegram (arrives as start_param).
+const ref = new URLSearchParams(location.search).get('ref') || (startParam.startsWith('ref_') ? startParam.slice(4) : '');
+if (ref && ref !== String(tgUser?.id ?? '') && !localStorage.getItem('mcc_ref_from')) localStorage.setItem('mcc_ref_from', ref);
 
 async function boot() {
   const bar = document.getElementById('load-bar')!;
+  // Telegram CloudStorage: if another device saved more recently, use that save (localStorage remains the fallback).
+  if (inTelegram) {
+    try { const raw = await Promise.race([cloudLoad(), new Promise<null>(r => setTimeout(() => r(null), 2500))]);
+      if (raw) { const d = JSON.parse(raw); if (d?.v === 1 && (d.savedAt || 0) > (S.savedAt || 0) && (!d.tgId || d.tgId === tgUser?.id)) { replaceState(d); console.info('Loaded newer save from Telegram CloudStorage into', SAVE_KEY); } } } catch (e) { console.warn('cloud save ignored', e); }
+  }
   await Promise.all([loadImages(SPRITES, p => (bar.style.width = Math.round(p * 100) + '%')), document.fonts?.ready]);
   initWorld(document.getElementById('world') as HTMLCanvasElement);
   ensureDaily(); fillOrders(); buildHud(); frame();
@@ -30,8 +40,12 @@ async function boot() {
   if (DEBUG && new URLSearchParams(location.search).has('autoplay')) start();
   setInterval(tick, 1000);
   tryAutoConnect(); resumePending();
-  (window as any).__mcc = { S };
+  // TON Connect restores a previous wallet session; load it in Telegram or when TON is the selected network.
+  if (inTelegram || S.netKey === 'ton') setTimeout(() => initTon().catch(e => console.warn('TON Connect init failed', e)), 600);
+  (window as any).__mcc = { S, W };
   // test hook (debug only): screen position of the first object of a given type
+  if (DEBUG) (window as any).__mcc.storm = startDustStorm;
+  if (DEBUG) (window as any).__mcc.atObj = (o: any) => { const c = objCenter(o); return w2s(c.x, c.y); };
   if (DEBUG) (window as any).__mcc.at = (t: string, n = 0) => { const o = S.objects.filter(x => x.t === t)[n]; if (!o) return null; const c = objCenter(o); return w2s(c.x, c.y); };
 }
 boot();

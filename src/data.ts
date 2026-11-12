@@ -43,9 +43,13 @@ export const BUILDINGS: Record<string, BDef> = {
   defense: { key: 'defense', name: 'Meteor Defense Cannon', sprite: 'hf_tank', w: 1, h: 1, cost: 2600, level: 10, cat: 'special', desc: 'Protects the colony. +5% colony value.', max: 2, scale: 1.25 },
   biodome: { key: 'biodome', name: 'Biodome Park', sprite: 'greenhouse', w: 2, h: 2, cost: 3200, costMars: 60, level: 11, cat: 'special', desc: '+6 colonists, +10% production.', pop: 6, max: 1 },
   spaceport: { key: 'spaceport', name: 'Interplanetary Spaceport', sprite: 'spaceport', w: 3, h: 3, cost: 6000, costMars: 150, level: 12, cat: 'special', desc: 'Welcome the first interplanetary shuttle!', max: 1 },
+  beacon: { key: 'beacon', name: 'Solar Beacon', sprite: 't_beacon', w: 1, h: 1, cost: 80, level: 1, cat: 'special', desc: 'Decor · +1% colony value. Lights up the outpost.', scale: 0.7 },
+  shrub: { key: 'shrub', name: 'Martian Shrub', sprite: 't_shrub', w: 1, h: 1, cost: 120, level: 2, cat: 'special', desc: 'Decor · +1% colony value. Hardy red flora.', scale: 0.85 },
+  crystals: { key: 'crystals', name: 'Crystal Garden', sprite: 't_purple', w: 1, h: 1, cost: 220, level: 3, cat: 'special', desc: 'Decor · +2% colony value. Glowing crystals.', scale: 0.8 },
+  lamp: { key: 'lamp', name: 'Colony Lamp', sprite: 't_lamp', w: 1, h: 1, cost: 60, level: 1, cat: 'special', desc: 'Decor · +1% colony value. Cosy blue light.', scale: 0.55 },
   rocks: { key: 'rocks', name: 'Crystal Rocks', sprite: 'rocks', w: 1, h: 1, cost: 0, level: 99, cat: 'special', desc: '' },
 };
-export const BUILD_ORDER = ['plot', 'pen', 'bakery', 'habitat', 'dairy', 'mining', 'juicer', 'warehouse', 'dome', 'datacenter', 'rocketpad', 'defense', 'biodome', 'spaceport'];
+export const BUILD_ORDER = ['plot', 'pen', 'bakery', 'habitat', 'dairy', 'mining', 'juicer', 'warehouse', 'dome', 'datacenter', 'rocketpad', 'defense', 'biodome', 'spaceport', 'lamp', 'beacon', 'shrub', 'crystals'];
 
 // XP needed to REACH level i+1 (index 0 = level 1)
 export const LEVEL_XP = [0, 25, 70, 140, 240, 370, 530, 720, 950, 1220, 1530, 1900];
@@ -65,18 +69,24 @@ export const LEVELS: { title: string; unlock: string; icon: string; reward: numb
   { title: 'Interplanetary', unlock: 'Interplanetary Spaceport', icon: 'spaceport', reward: 2000, mars: 60 },
 ];
 
-export const MAP = 18;
+// World: 36x36 tiles (4x the original 18x18). Coordinates run MAP_MIN..MAP_MAX-1 so the original outpost (0..17) keeps its
+// coordinates and existing saves need no migration.
+export const MAP_MIN = -9, MAP_MAX = 27, MAP = MAP_MAX - MAP_MIN;
+export const inMap = (i: number, j: number) => i >= MAP_MIN && j >= MAP_MIN && i < MAP_MAX && j < MAP_MAX;
 export const REGIONS = [
-  { key: 'plains', name: 'Red Plains', level: 1, color: '#d8673e', alt: '#cf5d36', desc: 'Your first crypto outpost.' },
-  { key: 'olympus', name: 'Olympus Ridge', level: 4, color: '#bf4a33', alt: '#b4422c', desc: 'Volcanic highlands rich in minerals.' },
-  { key: 'valles', name: 'Valles Canyon', level: 7, color: '#e3874c', alt: '#d97b42', desc: 'Vast canyon with sheltered farmland.' },
-  { key: 'polar', name: 'Polar Ice', level: 10, color: '#e8d9d2', alt: '#dccbc3', desc: 'Frozen water reserves near the pole.' },
+  { key: 'plains', name: 'Red Plains', level: 1, color: '#d8673e', alt: '#cf5d36', desc: 'Your first crypto outpost.', center: [9, 9] },
+  { key: 'olympus', name: 'Olympus Ridge', level: 4, color: '#a8402d', alt: '#9c3a29', desc: 'Volcanic highlands rich in minerals.', center: [23.5, -5] },
+  { key: 'valles', name: 'Valles Canyon', level: 7, color: '#e3874c', alt: '#d97b42', desc: 'Vast canyon with sheltered farmland.', center: [-5, 23.5] },
+  { key: 'polar', name: 'Polar Ice', level: 10, color: '#e9e3e6', alt: '#dcd5db', desc: 'Frozen water reserves near the pole.', center: [-6, -6] },
 ];
+/** Red Plains = the central 23x23 around the outpost + the south (screen-bottom) wedge; Polar Ice = north (top); Olympus = east (right); Valles = west (left). */
 export function regionOf(i: number, j: number) {
-  if (i >= 4 && i <= 13 && j >= 4 && j <= 13) return 0;
-  if (j < 4) return 1;
-  if (i > 13) return 2;
-  return 3;
+  if (i >= -2 && i <= 20 && j >= -2 && j <= 20) return 0;
+  const dx = i - j, dy = i + j - 18;
+  if (dy <= -Math.abs(dx)) return 3;
+  if (dx >= Math.abs(dy)) return 1;
+  if (-dx >= Math.abs(dy)) return 2;
+  return 0;
 }
 
 // ---------- NFT marketplace (in-game collectibles, not minted on-chain yet) ----------
@@ -111,8 +121,8 @@ export const RARITY_COLORS: Record<Rarity, string> = { Common: '#9fb3c8', Rare: 
 export const DEMO_NAMES = ['NovaFarmer', 'RedDustRick', 'SatoshiOnMars', 'OlympusQueen', 'HodlHarvester', 'CraterChad', 'LunaLlama', 'GweiGoatKing', 'PhobosPhil', 'DeimosDiva',
   'BlockBarn', 'MinerMira', 'ValleyViking', 'PolarPete', 'CornCoinCarl', 'ZetaZara', 'RoverRaj', 'DroneDana', 'HashHana', 'MarsMaxi'];
 export const GUILDS = [
-  { id: 'g1', name: 'Red Planet DAO', tag: 'RPD', members: 48, emblem: '🔴', power: 98200, desc: 'Top-ranked farming alliance. Daily co-op orders.' },
-  { id: 'g2', name: 'Olympus Miners', tag: 'OLM', members: 36, emblem: '⛏️', power: 76500, desc: 'MARS mining specialists sharing hash boosts.' },
-  { id: 'g3', name: 'Goat Gang Guild', tag: 'GGG', members: 29, emblem: '🐐', power: 51400, desc: 'Chill dairy farmers. Cheese is life.' },
-  { id: 'g4', name: 'Shuttle Seekers', tag: 'SHS', members: 22, emblem: '🚀', power: 44800, desc: 'Racing to the Interplanetary Spaceport.' },
+  { id: 'g1', name: 'Red Planet DAO', tag: 'RPD', members: 48, emblem: 'i_shield', power: 98200, desc: 'Top-ranked farming alliance. Daily co-op orders.' },
+  { id: 'g2', name: 'Olympus Miners', tag: 'OLM', members: 36, emblem: 'i_pick', power: 76500, desc: 'MARS mining specialists sharing hash boosts.' },
+  { id: 'g3', name: 'Goat Gang Guild', tag: 'GGG', members: 29, emblem: 'goat', power: 51400, desc: 'Chill dairy farmers. Cheese is life.' },
+  { id: 'g4', name: 'Shuttle Seekers', tag: 'SHS', members: 22, emblem: 'i_rocket', power: 44800, desc: 'Racing to the Interplanetary Spaceport.' },
 ];

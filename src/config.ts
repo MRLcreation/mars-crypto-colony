@@ -1,7 +1,7 @@
 /**
  * MARS CRYPTO COLONY — payment / chain configuration
  *
- * ⚠️  REAL-MONEY SETTINGS. Read README.md ("Going live with real USDT payments") before changing.
+ * WARNING: REAL-MONEY SETTINGS. Read README.md ("Going live with real USDT payments") before changing.
  *
  * TREASURY_ADDRESS: the wallet that RECEIVES players' USDT top-ups.
  *   Leave it empty ('') and the Pay button stays disabled with a
@@ -24,7 +24,7 @@ export interface NetCfg {
   key: string; name: string; short: string; chainId: number; hex: string;
   usdt: string; decimals: number; explorer: string; rpc: string;
   native: { name: string; symbol: string; decimals: number };
-  minConfirmations: number; color: string; disabled?: boolean; note?: string;
+  minConfirmations: number; color: string; disabled?: boolean; note?: string; kind?: 'evm' | 'ton';
 }
 
 // Official USDT contracts (verified on-chain: decimals() + symbol()).
@@ -46,6 +46,10 @@ export const NETWORKS: NetCfg[] = [
     usdt: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', decimals: 6,
     explorer: 'https://arbiscan.io', rpc: 'https://arbitrum-one-rpc.publicnode.com',
     native: { name: 'Ether', symbol: 'ETH', decimals: 18 }, minConfirmations: 2, color: '#28A0F0' },
+  // TON (Telegram Wallet / Tonkeeper via TON Connect). USD₮ on TON is a jetton (master below, 6 decimals).
+  { key: 'ton', name: 'TON', short: 'TON', chainId: -239, hex: '', usdt: 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs', decimals: 6,
+    explorer: 'https://tonviewer.com', rpc: 'https://toncenter.com/api/v3', native: { name: 'Toncoin', symbol: 'TON', decimals: 9 },
+    minConfirmations: 1, color: '#0098EA', kind: 'ton' },
   { key: 'tron', name: 'TRON', short: 'TRX', chainId: 0, hex: '0x0', usdt: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', decimals: 6,
     explorer: 'https://tronscan.org', rpc: '', native: { name: 'TRX', symbol: 'TRX', decimals: 6 }, minConfirmations: 19,
     color: '#EB0029', disabled: true, note: 'TRC-20 top-ups need TronLink support — coming soon' },
@@ -60,3 +64,31 @@ export const TOPUP_PACKAGES = [
 
 export const netByKey = (k: string) => NETWORKS.find(n => n.key === k) || NETWORKS[0];
 export const netByChain = (id: number) => NETWORKS.find(n => n.chainId === id && !n.disabled);
+
+// ---------------------------------------------------------------------------------------------
+// Telegram Mini App
+// ---------------------------------------------------------------------------------------------
+/** Your bot's username WITHOUT the @ (from @BotFather /newbot). Override: VITE_TG_BOT_USERNAME. */
+export const TG_BOT_USERNAME: string = (import.meta as any).env?.VITE_TG_BOT_USERNAME || 'YOUR_BOT_USERNAME';
+/** The Mini App short name registered with @BotFather /newapp. Override: VITE_TG_APP_SHORTNAME. */
+export const TG_APP_SHORTNAME: string = (import.meta as any).env?.VITE_TG_APP_SHORTNAME || 'play';
+export const tgConfigured = () => !!TG_BOT_USERNAME && TG_BOT_USERNAME !== 'YOUR_BOT_USERNAME';
+/** Direct Mini App link: https://t.me/<bot>/<app>?startapp=<param> */
+export const tgAppLink = (startapp?: string) => `https://t.me/${TG_BOT_USERNAME}/${TG_APP_SHORTNAME}${startapp ? '?startapp=' + encodeURIComponent(startapp) : ''}`;
+
+// ---------------------------------------------------------------------------------------------
+// TON top-ups (TON Connect) — WARNING: REAL MONEY
+// ---------------------------------------------------------------------------------------------
+/** TON wallet that RECEIVES USD₮ (jetton) top-ups. Empty => Pay disabled with a notice. Override: VITE_TON_TREASURY_ADDRESS. */
+export const TON_TREASURY_ADDRESS: string = (import.meta as any).env?.VITE_TON_TREASURY_ADDRESS || '';
+/** Official USD₮ jetton master on TON mainnet. */
+export const TON_USDT_MASTER = 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs';
+export const TON_USDT_DECIMALS = 6;
+/** Public indexer used to read balances and verify incoming transfers (CORS-enabled, ~1 req/s without a key). */
+export const TONCENTER_API: string = (import.meta as any).env?.VITE_TONCENTER_API || 'https://toncenter.com/api/v3';
+/** Optional toncenter API key (raises rate limits). It is visible to players, so use a restricted key. */
+export const TONCENTER_KEY: string = (import.meta as any).env?.VITE_TONCENTER_KEY || '';
+/** TON Connect manifest. Must be served at a public https URL whose `url` field matches the deployed origin. */
+export const TONCONNECT_MANIFEST_URL: string = (import.meta as any).env?.VITE_TONCONNECT_MANIFEST_URL || new URL('tonconnect-manifest.json', location.href).href;
+/** TON attached to the jetton transfer for gas (unused part is refunded to the player via response_destination). */
+export const TON_GAS = 50_000_000n; // 0.05 TON

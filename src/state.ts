@@ -1,9 +1,11 @@
-import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP } from './data';
+import { tgUser, inTelegram, cloudSave } from './telegram';
+import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP, MAP_MIN, MAP_MAX } from './data';
 
 export const DEBUG = new URLSearchParams(location.search).has('debug');
 export const TIME_SCALE = DEBUG ? 8 : 1; // debug: timers run 8x faster
 export const now = () => Date.now();
-const SAVE_KEY = 'mcc_save_v1';
+// Saves are keyed per Telegram user inside Telegram (several accounts can share one device).
+export const SAVE_KEY = tgUser ? `mcc_save_v1_tg_${tgUser.id}` : 'mcc_save_v1';
 
 export interface Obj { id: number; t: string; x: number; y: number; w: number; h: number;
   crop?: string; plantedAt?: number; growMs?: number;          // plots
@@ -14,7 +16,7 @@ export interface Obj { id: number; t: string; x: number; y: number; w: number; h
 export interface Order { id: number; req: Partial<Record<ItemKey, number>>; coins: number; xp: number; mars: number; from: string; readyAt: number }
 export interface InvItem { uid: number; cat: string; placed?: boolean; assigned?: boolean; listed?: { price: number; at: number; sellAt: number } }
 export interface Tx { id: string; kind: 'topup' | 'game'; label: string; amount: string; at: number;
-  status?: 'awaiting' | 'pending' | 'confirming' | 'success' | 'failed' | 'rejected'; hash?: string; net?: string; coins?: number; usdt?: number; from?: string; note?: string }
+  status?: 'awaiting' | 'pending' | 'confirming' | 'success' | 'failed' | 'rejected'; hash?: string; net?: string; coins?: number; usdt?: number; from?: string; note?: string; order?: string; qid?: string }
 
 export interface State {
   v: number; name: string; coins: number; mars: number; xp: number; level: number;
@@ -27,18 +29,19 @@ export interface State {
   deeds: { x: number; y: number; cat: string }[];
   lastSeed?: string; boughtListings?: string[]; guildName?: string; chestClaimed?: boolean; seasonClaimed?: number[];
   shuttle: boolean; startedAt: number; levelStartAt: number; seenLevel: number;
+  savedAt?: number; tgId?: number;
 }
 
 export function freshState(): State {
   const owned: string[] = [];
   for (let i = 6; i <= 11; i++) for (let j = 6; j <= 11; j++) owned.push(i + ',' + j);
   const s: State = {
-    v: 1, name: 'Commander', coins: 1250, mars: 48, xp: 0, level: 1,
+    v: 1, name: tgUser ? (tgUser.first_name || tgUser.username || 'Commander').slice(0, 18) : 'Commander', tgId: tgUser?.id, coins: 1250, mars: 48, xp: 0, level: 1,
     items: { wheat: 0, corn: 0, carrot: 0, milk: 0, bread: 0, cheese: 0, juice: 0 },
     objects: [], owned, nextId: 1, orders: [], daily: { date: '', prog: {}, claimed: {} },
     stats: { harvested: 0, deliveries: 0, produced: 0, milk: 0, earned: 0 }, inv: [], sold: {},
-    txs: [], credited: {}, netKey: 'bsc', tutorial: 0, sound: true, guild: null, guildChest: 0, guildDonated: 0,
-    refCode: 'MRL-' + Math.random().toString(36).slice(2, 7).toUpperCase(), refClaimed: {}, invites: 0, season: 0,
+    txs: [], credited: {}, netKey: inTelegram ? 'ton' : 'bsc', tutorial: 0, sound: true, guild: null, guildChest: 0, guildDonated: 0,
+    refCode: tgUser ? 'ref_' + tgUser.id : 'MRL-' + Math.random().toString(36).slice(2, 7).toUpperCase(), refClaimed: {}, invites: 0, season: 0,
     deeds: [], shuttle: false, startedAt: now(), levelStartAt: now(), seenLevel: 1,
   };
   const add = (t: string, x: number, y: number) => { const b = BUILDINGS[t]; s.objects.push({ id: s.nextId++, t, x, y, w: b.w, h: b.h, builtAt: 0 }); };
@@ -57,7 +60,13 @@ function load(): State {
   } catch (e) { console.warn('save load failed', e); }
   return freshState();
 }
-export function save() { try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} }
+export function save() {
+  S.savedAt = now(); const json = JSON.stringify(S);
+  try { localStorage.setItem(SAVE_KEY, json); } catch {}
+  cloudSave(json); // Telegram CloudStorage sync (no-op outside Telegram)
+}
+/** Replace the in-memory save (used when Telegram CloudStorage holds a newer save than this device). */
+export function replaceState(d: any) { if (d && d.v === 1) { S = Object.assign(freshState(), d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
 export function resetSave() { localStorage.removeItem(SAVE_KEY); S = freshState(); save(); location.reload(); }
 
 // ---------- tiny event bus ----------
@@ -68,7 +77,7 @@ export const emit = (e: string, ...a: any[]) => (subs[e] || []).forEach(f => f(.
 
 // ---------- derived ----------
 export const ROADS = new Set<string>();
-for (let k = 0; k < MAP; k++) { ROADS.add('9,' + k); ROADS.add(k + ',9'); }
+for (let k = MAP_MIN; k < MAP_MAX; k++) { ROADS.add('9,' + k); ROADS.add(k + ',9'); }
 export const isRoad = (i: number, j: number) => ROADS.has(i + ',' + j);
 export const count = (t: string) => S.objects.filter(o => o.t === t).length;
 export const storageCap = () => S.objects.reduce((a, o) => a + (BUILDINGS[o.t].storage || 0), 0);
@@ -92,7 +101,7 @@ export const colonyValue = () => {
   let v = S.coins * 0.2 + S.mars * 25 + S.level * 800 + S.owned.length * 120;
   for (const o of S.objects) v += (BUILDINGS[o.t].cost || 0) * 0.8 + (BUILDINGS[o.t].costMars || 0) * 20;
   for (const it of S.inv) { const c = CATALOG.find(c => c.id === it.cat)!; v += c.cur === 'mars' ? c.price * 25 : c.price; }
-  return Math.round(v * (1 + effect('value') / 100 + 0.05 * count('defense')));
+  return Math.round(v * (1 + effect('value') / 100 + 0.05 * count('defense') + 0.01 * (count('lamp') + count('beacon') + count('shrub')) + 0.02 * count('crystals')));
 };
 export const xpForNext = () => (S.level >= MAX_LEVEL ? LEVEL_XP[MAX_LEVEL - 1] : LEVEL_XP[S.level]);
 export const xpForCur = () => LEVEL_XP[S.level - 1];

@@ -7,7 +7,7 @@
  *  - Coins are credited ONLY after the receipt is mined with status=1, has enough confirmations,
  *    AND a decoded Transfer(from=player, to=treasury, value=amount) log from the official USDT contract.
  *
- * ⚠️ PRODUCTION: client-side crediting is spoofable (players control their browser + localStorage).
+ * WARNING: PRODUCTION: client-side crediting is spoofable (players control their browser + localStorage).
  * Use the backend verifier (/verifier/server.mjs) as the source of truth and credit balances server-side.
  */
 import { BrowserProvider, Contract, JsonRpcProvider, getAddress, id as keccakId, isAddress, parseUnits, formatUnits, zeroPadValue } from 'ethers';
@@ -56,6 +56,7 @@ export function disconnect() { WAL.address = ''; WAL.usdt = null; localStorage.r
 export async function switchNetwork(n: NetCfg) {
   if (n.disabled) throw new Error(n.note);
   S.netKey = n.key; save(); emit('wallet');
+  if (n.kind === 'ton') return; // TON uses TON Connect (src/ton.ts)
   if (!WAL.eth || !WAL.address) { WAL.usdt = null; return; }
   try { await WAL.eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: n.hex }] }); }
   catch (e: any) {
@@ -70,7 +71,7 @@ function reader(n: NetCfg) { return (readers[n.key] ||= new JsonRpcProvider(n.rp
 /** Reads the REAL USDT balance of the connected address on the selected network. */
 export async function refreshBalance() {
   const n = netByKey(S.netKey);
-  if (!WAL.address || n.disabled) { WAL.usdt = null; emit('wallet'); return; }
+  if (!WAL.address || n.disabled || n.kind === 'ton') { WAL.usdt = null; emit('wallet'); return; }
   WAL.loading = true; WAL.error = ''; emit('wallet');
   try {
     const prov = WAL.chainId === n.chainId && WAL.provider ? WAL.provider : reader(n);
@@ -106,7 +107,7 @@ export async function payUsdt(pkg: { usdt: number; coins: number }) {
 }
 
 const polling = new Set<string>();
-export function resumePending() { for (const t of S.txs) if (t.kind === 'topup' && t.hash && (t.status === 'pending' || t.status === 'confirming')) poll(t); }
+export function resumePending() { for (const t of S.txs) if (t.kind === 'topup' && t.net !== 'ton' && t.hash && (t.status === 'pending' || t.status === 'confirming')) poll(t); }
 
 /** Polls the chain for the receipt and verifies it before crediting. No simulated confirmations. */
 async function poll(tx: Tx) {
@@ -146,5 +147,5 @@ export function verifyTransferLog(logs: { address: string; topics: string[]; dat
   return logs.some(l => l.address.toLowerCase() === n.usdt.toLowerCase() && l.topics[0]?.toLowerCase() === TRANSFER_TOPIC.toLowerCase()
     && l.topics[1]?.toLowerCase() === pad(from) && l.topics[2]?.toLowerCase() === pad(to) && BigInt(l.data) === amount);
 }
-export const explorerTx = (net: string, hash: string) => `${netByKey(net).explorer}/tx/${hash}`;
+export const explorerTx = (net: string, hash: string) => net === 'ton' ? `https://tonviewer.com/transaction/${hash}` : `${netByKey(net).explorer}/tx/${hash}`;
 export { NETWORKS };

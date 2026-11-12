@@ -1,4 +1,7 @@
 import { S } from './state';
+import { haptic } from './telegram';
+// Telegram HapticFeedback mirrors the sound effects (works even when sound is muted; no-op outside Telegram).
+const HAPTIC: Record<string, Parameters<typeof haptic>[0]> = { tap: 'tap', coin: 'light', harvest: 'light', plant: 'light', level: 'success', error: 'error', whoosh: 'medium', build: 'medium', mars: 'light', fanfare: 'heavy' };
 let ac: AudioContext | null = null;
 const ctx = () => (ac ||= new (window.AudioContext || (window as any).webkitAudioContext)());
 function tone(f: number, d: number, type: OscillatorType = 'sine', v = 0.12, delay = 0, slide = 0) {
@@ -8,6 +11,7 @@ function tone(f: number, d: number, type: OscillatorType = 'sine', v = 0.12, del
   o.connect(g).connect(a.destination); o.start(t); o.stop(t + d + 0.02);
 }
 export function sfx(k: 'tap' | 'coin' | 'harvest' | 'plant' | 'level' | 'error' | 'whoosh' | 'build' | 'mars' | 'fanfare') {
+  haptic(HAPTIC[k]);
   if (!S.sound) return; try {
     switch (k) {
       case 'tap': tone(660, 0.06, 'triangle', 0.08); break;
