@@ -11,6 +11,8 @@
 <link rel="apple-touch-icon" href="./icon-192.png" />
 <link rel="manifest" href="./manifest.webmanifest" />
 <title>Mars Crypto Colony</title>
+<!-- Telegram Mini App SDK (feature-detected in src/telegram.ts; harmless in a normal browser) -->
+<script src="https://telegram.org/js/telegram-web-app.js?59"></script>
 </head>
 <body>
 <canvas id="world"></canvas>
@@ -18,6 +20,7 @@
 <div id="quests"></div>
 <div id="side"></div>
 <div id="tutorial"></div>
+<div id="quick"></div>
 <button id="buildBtn" data-a="build" aria-label="Build"></button>
 <nav id="nav"></nav>
 <div id="placebar"></div>
@@ -25,15 +28,16 @@
 <div id="scrim"></div>
 <div id="sheet" class="sheet"></div>
 <div id="cine"></div>
+<div id="tool"></div>
 <div id="splash">
   <div class="splash-bg"></div>
-  <div class="splash-art">
-    <img src="./assets/keyart.webp" alt="Mars Crypto Colony" />
-    <button id="play">PLAY</button>
-  </div>
-  <div class="splash-foot">
+  <div class="title-card">
+    <img class="tc-hero" src="./assets/hf_hero.webp" alt="" />
+    <h1 class="tc-logo"><span class="l1">MARS</span><span class="l2">CRYPTO COLONY</span></h1>
+    <p class="tc-sub">Grow a crypto colony on Mars!</p>
     <div class="load"><i id="load-bar"></i></div>
-    <div class="badges"><span>🌾 Farm</span><span>⛏️ Mine MARS</span><span>💎 NFTs</span><span>💵 USDT</span></div>
+    <button id="play">Play</button>
+    <div class="badges"><span><img src="./assets/wheat.webp" alt="">Farm</span><span><img src="./assets/i_pick.webp" alt="">Mine MARS</span><span><img src="./assets/i_rarity.webp" alt="">NFTs</span><span><img src="./assets/usdt.webp" alt="">USDT</span></div>
     <small>A Web3 farming adventure · MRL Creation</small>
   </div>
 </div>

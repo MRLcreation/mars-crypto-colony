@@ -12,10 +12,71 @@ npm start          # serves dist/ on $PORT (default 8080) with server.mjs (no de
 ```
 
 ### Debug / testing
-- `?debug=1`: timers run 8x faster and a 🐞 button appears (+XP, +level, coins, MARS, fill goods, finish timers, jump to level 12, play the shuttle finale, reset save).
+- `?debug=1`: timers run 8x faster and a bug button appears (+XP, +level, coins, MARS, fill goods, finish timers, jump to level 12, play the shuttle finale, reset save).
 - `?debug=1&autoplay`: skips the splash.
 - `node tests/flow.mjs` (or `VP=desk node tests/flow.mjs`): Playwright click-through of the whole game against `http://localhost:4173` (`PORT=4173 npm start`). Add `VIDEO=1` to record a video.
-- The save is stored in `localStorage` under the key `mcc_save_v1`.
+- `node tests/telegram.mjs`: runs the game inside a mocked Telegram WebApp at 390x844 (SDK calls, safe areas, BackButton, haptics, Telegram identity, referral links, TON Connect, CloudStorage). Screenshots go to `screenshots/telegram_*.png`.
+- `node tests/camera.mjs` (or `VP=desk`): big map, rubber-band bounds, inertia, the off-screen indicator, zoomed-out overview, dust storm and an fps sample.
+- `node tests/noemoji.mjs`: opens every panel and tab and fails if any emoji (or unrendered template text) shows up in the UI.
+- The save is stored in `localStorage` under the key `mcc_save_v1`. Inside Telegram it is `mcc_save_v1_tg_<telegram user id>`, mirrored to Telegram CloudStorage.
+
+## How to play (controls)
+- **Swipe to farm.** Tap a ripe field: it is harvested and a **sickle** bubble pops up above it. Drag the sickle across plots and every plot your finger passes over is harvested instantly. Tap the sickle without dragging to harvest **every** ripe plot in a wave. Empty fields work the same way with the **seed bag** (it remembers your last crop; the small button next to it changes the crop). Dragging a tool never pans the camera.
+- **One-tap batch.** The round buttons above Build are **Harvest all** (crops, milk and finished factory goods) and **Plant all**. Tapping a goat pen feeds or collects every pen; tapping a ready factory collects every ready factory.
+- **Camera.** 1:1 drag-pan with an inertial glide after release, soft rubber-band bounds (you can pull past the edge, it springs back), pinch zoom and mouse-wheel zoom around the cursor. When the current objective (tutorial target, the tool bubble, or your outpost) is off-screen, a bubble pinned to the screen edge points at it; tap it to glide back.
+- **The map** is 36x36 tiles (4x the original): Red Plains around the outpost, Olympus Ridge (east, level 4), Valles Canyon (west, level 7) and Polar Ice (north, level 10). Locked land carries padlock signposts with the unlock level. Periodic dust storms roll through. Old saves keep working: the original 18x18 outpost keeps its coordinates.
+- **Build** is a slide-up sheet with Houses, Farm, Factories, Crypto and Decor tabs. Each card shows the cost and what you get (for example "+4 colonists"). Locked items are greyed out with a padlock and "Lv N".
+
+## Telegram Mini App
+
+The same build runs as a normal web game and as a Telegram Mini App. Telegram is detected at runtime (`window.Telegram.WebApp` with `initData`), and every Telegram feature is feature-detected, so nothing changes in a normal browser.
+
+Inside Telegram the game:
+- calls `ready()` and `expand()`, disables vertical swipes (so dragging the map doesn't close the app), and sets header, background and bottom-bar colours to match the art;
+- respects Telegram safe areas (`safeAreaInset` and `contentSafeAreaInset`);
+- shows the Telegram **BackButton** while a panel is open (it closes the panel);
+- uses **HapticFeedback** on taps, planting, harvesting, errors and level-ups;
+- uses the Telegram name, @username and photo for the profile and the leaderboard;
+- saves per Telegram user and syncs the save to **CloudStorage** (chunked, best effort);
+- builds referral links `https://t.me/<BOT_USERNAME>/<APP_SHORT_NAME>?startapp=ref_<telegramId>`, reads `start_param` on launch, and shares through Telegram's share sheet;
+- uses **TON Connect** for wallets (Telegram Wallet, Tonkeeper and others): real address, real USD₮ (TON jetton) balance, and real USD₮ top-ups. The network chip shows **TON**. Browsers keep the EVM wallet path.
+
+### Setup with @BotFather (you need to do this; no token is stored in the repo)
+1. Open **@BotFather**, send `/newbot`, pick a name and a username (for example `MarsColonyBot`). Keep the **bot token** secret.
+2. Send `/newapp`, choose the bot, fill in title, description and a 640x360 image, then give the **Web App URL** (your deployed HTTPS URL, e.g. `https://mars-crypto-colony-production.up.railway.app/`) and a **short name** (for example `play`). The app link becomes `https://t.me/<bot username>/<short name>`.
+3. Optional: `/setmenubutton` → choose the bot → send the same URL and a label like `Play`. This adds a Play button next to the chat input.
+4. Set these build variables (Railway → Variables, or `.env`) and redeploy:
+
+| Variable | Purpose |
+|---|---|
+| `VITE_TG_BOT_USERNAME` | bot username without `@` (used for referral links) |
+| `VITE_TG_APP_SHORTNAME` | Mini App short name from `/newapp` (default `play`) |
+| `VITE_TON_TREASURY_ADDRESS` | TON address that receives USD₮ top-ups. Empty = TON Pay disabled with a notice |
+| `VITE_TONCENTER_KEY` | optional toncenter API key (higher rate limits) |
+| `VITE_TONCENTER_API` | optional, default `https://toncenter.com/api/v3` |
+| `VITE_TONCONNECT_MANIFEST_URL` | optional, absolute URL of the TON Connect manifest |
+| `PUBLIC_URL` | runtime variable for `server.mjs`: public base URL used to fill the manifest |
+
+### TON Connect manifest
+`public/tonconnect-manifest.json` must be reachable at `https://<your domain>/tonconnect-manifest.json`, and its `url` and `iconUrl` must point at your domain. `server.mjs` serves the file dynamically: while it still contains the placeholder `https://YOUR-DEPLOY-URL`, the placeholder is replaced with `PUBLIC_URL` (or the request host). When your domain is final, put it in the file (`url`, `iconUrl`, `termsOfUseUrl`, `privacyPolicyUrl`) and commit it.
+
+### The bot (`bot/`)
+`bot/bot.mjs` is a dependency-free Node script (long polling). It answers `/start` (including `/start ref_123`) with a **Play** button that opens the Mini App, answers `/help`, and sets the chat menu button and command list.
+```bash
+cd bot
+BOT_TOKEN=123456:ABC... WEBAPP_URL=https://your-domain/ node bot.mjs
+```
+Run it on any always-on host (a separate Railway service works; it needs no port). The game itself does not need the bot to run. The menu button and the `t.me/<bot>/<app>` link work without it.
+
+### TON payments: real vs. simulated
+| Feature | Status |
+|---|---|
+| TON wallet connect, address | **Real** (TON Connect UI) |
+| USD₮ balance on TON | **Real**, the jetton wallet balance from toncenter. Shows `--` until connected |
+| USD₮ top-up | **Real** jetton transfer (op `0x0f8a7ea5`) to `VITE_TON_TREASURY_ADDRESS` with a unique order comment and query id |
+| Confirmation | **Real**: polls toncenter for an incoming USD₮ transfer to the treasury with the exact amount, order comment, query id and sender, not aborted. Credited once per transaction hash |
+| Production crediting | **Needs a backend.** `verifier/server.mjs` has a reference `/verify-ton` endpoint. Host it, set `VITE_VERIFIER_URL`, and keep balances server-side |
+
 
 ## What is real vs. simulated
 
@@ -44,8 +105,12 @@ npm start          # serves dist/ on $PORT (default 8080) with server.mjs (no de
 - `src/wallet.ts`: EIP-1193 connect, balance, payment, receipt verification
 - `src/data.ts`: items, crops, buildings, levels, regions, NFT catalog
 - `src/state.ts`: save state, economy, orders, missions
-- `src/world.ts`: isometric renderer, sprites, agents, drones, particles, input
+- `src/world.ts`: isometric renderer, the 36x36 map (regions, terrain, decorations, sky, dust storms), camera (inertia, rubber band, culling), agents, drones, particles, input, off-screen indicator
+- `src/telegram.ts`: Telegram WebApp integration (feature-detected)
+- `src/ton.ts`: TON Connect wallet, USD₮ jetton balance, top-ups and verification
 - `src/game.ts`: HUD, panels, gameplay, tutorial, level-ups, finale
 - `public/assets`: game art (WebP)
 - `server.mjs`: static server for deployment
-- `verifier/`: reference payment verifier (not deployed)
+- `verifier/`: reference payment verifier for EVM and TON (not deployed)
+- `bot/`: Telegram bot that opens the Mini App
+- `tests/`: Playwright checks (flow, telegram, camera, noemoji)
