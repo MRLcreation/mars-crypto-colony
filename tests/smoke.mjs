@@ -1,0 +1,12 @@
+import { chromium } from '@playwright/test';
+const URL = process.env.URL || 'http://localhost:4173/';
+const vp = process.env.VP === 'desk' ? { width: 1280, height: 800 } : { width: 390, height: 844 };
+const b = await chromium.launch(); const ctx = await b.newContext({ viewport: vp, deviceScaleFactor: 2, isMobile: vp.width < 500, hasTouch: vp.width < 500 });
+const p = await ctx.newPage(); const errs = [];
+p.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errs.push(m.type() + ': ' + m.text()); }); p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+await p.goto(URL + '?debug=1'); await p.waitForSelector('#splash.ready', { timeout: 20000 }); await p.waitForTimeout(600);
+await p.screenshot({ path: 'screenshots/_splash.png' });
+await p.click('#play', { force: true }); await p.waitForTimeout(1500);
+await p.screenshot({ path: 'screenshots/_colony.png' });
+console.log(errs.join('\n') || 'no errors');
+await b.close();
