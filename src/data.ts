@@ -1,0 +1,118 @@
+// Static game data: items, crops, buildings, levels, marketplace catalog, demo players.
+export const A = (n: string) => `./assets/${n}.webp`;
+
+export type ItemKey = 'wheat' | 'corn' | 'carrot' | 'milk' | 'bread' | 'cheese' | 'juice';
+export const ITEMS: Record<ItemKey, { name: string; icon: string; sell: number }> = {
+  wheat: { name: 'Wheat', icon: 'wheat', sell: 4 },
+  corn: { name: 'Corn', icon: 'corn', sell: 7 },
+  carrot: { name: 'Carrots', icon: 'carrot', sell: 10 },
+  milk: { name: 'Milk', icon: 'milk', sell: 14 },
+  bread: { name: 'Bread', icon: 'bread', sell: 26 },
+  cheese: { name: 'Cheese', icon: 'cheese', sell: 40 },
+  juice: { name: 'Juice', icon: 'juice', sell: 46 },
+};
+
+export const CROPS: Record<string, { item: ItemKey; seed: number; time: number; yield: number; xp: number; level: number; grow: string }> = {
+  wheat: { item: 'wheat', seed: 5, time: 15, yield: 2, xp: 2, level: 1, grow: 'wheat_grow' },
+  corn: { item: 'corn', seed: 10, time: 30, yield: 2, xp: 3, level: 2, grow: 'corn_grow' },
+  carrot: { item: 'carrot', seed: 15, time: 45, yield: 2, xp: 4, level: 3, grow: 'carrot_grow' },
+};
+
+export interface Recipe { out: ItemKey; outQty: number; in: Partial<Record<ItemKey, number>>; time: number; xp: number }
+export interface BDef {
+  key: string; name: string; sprite: string; w: number; h: number; cost: number; costMars?: number;
+  level: number; cat: 'farm' | 'production' | 'colony' | 'crypto' | 'special'; desc: string;
+  recipe?: Recipe; scale?: number; max?: number; pop?: number; storage?: number; lift?: number;
+}
+export const BUILDINGS: Record<string, BDef> = {
+  plot: { key: 'plot', name: 'Farm Plot', sprite: 'plot', w: 1, h: 1, cost: 40, level: 1, cat: 'farm', desc: 'Plant wheat, corn and carrots.' },
+  pen: { key: 'pen', name: 'Goat Pen', sprite: 'pen', w: 2, h: 2, cost: 300, level: 2, cat: 'farm', desc: 'Feed goats corn or wheat, collect milk.', max: 3 },
+  hq: { key: 'hq', name: 'Colony HQ', sprite: 'hq', w: 2, h: 2, cost: 0, level: 99, cat: 'colony', desc: 'Command center & drone port. Stores 60 goods.', storage: 60, pop: 2 },
+  bakery: { key: 'bakery', name: 'Bakery', sprite: 'bakery', w: 2, h: 2, cost: 450, level: 3, cat: 'production', desc: 'Wheat → Bread', max: 2,
+    recipe: { out: 'bread', outQty: 1, in: { wheat: 3 }, time: 30, xp: 6 } },
+  dairy: { key: 'dairy', name: 'Dairy', sprite: 'dairy', w: 2, h: 2, cost: 700, level: 4, cat: 'production', desc: 'Milk → Cheese', max: 2,
+    recipe: { out: 'cheese', outQty: 1, in: { milk: 2 }, time: 45, xp: 9 } },
+  habitat: { key: 'habitat', name: 'Residential Habitat', sprite: 'habitat', w: 2, h: 2, cost: 600, level: 4, cat: 'colony', desc: '+4 colonists, +5% production speed each.', pop: 4, max: 6 },
+  mining: { key: 'mining', name: 'Crypto Mining Facility', sprite: 'mining', w: 2, h: 2, cost: 1500, level: 5, cat: 'crypto', desc: 'Mines MARS token over time.', max: 3 },
+  juicer: { key: 'juicer', name: 'Juice Factory', sprite: 'juicer', w: 2, h: 2, cost: 900, level: 6, cat: 'production', desc: 'Carrots → Juice', max: 2,
+    recipe: { out: 'juice', outQty: 1, in: { carrot: 3 }, time: 50, xp: 10 } },
+  warehouse: { key: 'warehouse', name: 'Storage Warehouse', sprite: 'warehouse', w: 2, h: 2, cost: 800, level: 6, cat: 'colony', desc: '+60 storage capacity.', storage: 60, max: 4 },
+  dome: { key: 'dome', name: 'Greenhouse Dome', sprite: 'hf_dome', w: 2, h: 2, cost: 1800, level: 7, cat: 'farm', desc: 'All crops grow 20% faster.', max: 1 },
+  datacenter: { key: 'datacenter', name: 'Blockchain Data Center', sprite: 'hf_datacenter', w: 2, h: 2, cost: 2500, costMars: 40, level: 8, cat: 'crypto', desc: '+50% MARS mining rate.', max: 2 },
+  rocketpad: { key: 'rocketpad', name: 'Drone Rocket Pad', sprite: 'hf_rocket', w: 1, h: 1, cost: 2200, level: 9, cat: 'special', desc: '+1 delivery slot, +20% delivery rewards.', max: 1, scale: 1.3 },
+  defense: { key: 'defense', name: 'Meteor Defense Cannon', sprite: 'hf_tank', w: 1, h: 1, cost: 2600, level: 10, cat: 'special', desc: 'Protects the colony. +5% colony value.', max: 2, scale: 1.25 },
+  biodome: { key: 'biodome', name: 'Biodome Park', sprite: 'greenhouse', w: 2, h: 2, cost: 3200, costMars: 60, level: 11, cat: 'special', desc: '+6 colonists, +10% production.', pop: 6, max: 1 },
+  spaceport: { key: 'spaceport', name: 'Interplanetary Spaceport', sprite: 'spaceport', w: 3, h: 3, cost: 6000, costMars: 150, level: 12, cat: 'special', desc: 'Welcome the first interplanetary shuttle!', max: 1 },
+  rocks: { key: 'rocks', name: 'Crystal Rocks', sprite: 'rocks', w: 1, h: 1, cost: 0, level: 99, cat: 'special', desc: '' },
+};
+export const BUILD_ORDER = ['plot', 'pen', 'bakery', 'habitat', 'dairy', 'mining', 'juicer', 'warehouse', 'dome', 'datacenter', 'rocketpad', 'defense', 'biodome', 'spaceport'];
+
+// XP needed to REACH level i+1 (index 0 = level 1)
+export const LEVEL_XP = [0, 25, 70, 140, 240, 370, 530, 720, 950, 1220, 1530, 1900];
+export const MAX_LEVEL = 12;
+export const LEVELS: { title: string; unlock: string; icon: string; reward: number; mars: number }[] = [
+  { title: 'Crypto Outpost', unlock: 'Wheat & Farm Plots', icon: 'wheat', reward: 0, mars: 0 },
+  { title: 'First Herd', unlock: 'Corn & Goat Pen', icon: 'goat', reward: 150, mars: 5 },
+  { title: 'Martian Bakers', unlock: 'Carrots & Bakery', icon: 'bakery', reward: 250, mars: 8 },
+  { title: 'Olympus Ridge', unlock: 'Dairy, Habitats & Olympus Ridge region', icon: 'habitat', reward: 350, mars: 10 },
+  { title: 'Hash Power', unlock: 'Crypto Mining Facility', icon: 'mining', reward: 450, mars: 15 },
+  { title: 'Juice Rush', unlock: 'Juice Factory & Warehouse', icon: 'juicer', reward: 550, mars: 18 },
+  { title: 'Valles Canyon', unlock: 'Greenhouse Dome & Valles Canyon region', icon: 'hf_dome', reward: 700, mars: 22 },
+  { title: 'Chain Builders', unlock: 'Blockchain Data Center', icon: 'hf_datacenter', reward: 850, mars: 26 },
+  { title: 'Sky Logistics', unlock: 'Drone Rocket Pad', icon: 'hf_rocket', reward: 1000, mars: 30 },
+  { title: 'Polar Ice', unlock: 'Meteor Defense & Polar Ice region', icon: 'hf_tank', reward: 1200, mars: 35 },
+  { title: 'Eco Pioneers', unlock: 'Biodome Park', icon: 'greenhouse', reward: 1400, mars: 40 },
+  { title: 'Interplanetary', unlock: 'Interplanetary Spaceport', icon: 'spaceport', reward: 2000, mars: 60 },
+];
+
+export const MAP = 18;
+export const REGIONS = [
+  { key: 'plains', name: 'Red Plains', level: 1, color: '#d8673e', alt: '#cf5d36', desc: 'Your first crypto outpost.' },
+  { key: 'olympus', name: 'Olympus Ridge', level: 4, color: '#bf4a33', alt: '#b4422c', desc: 'Volcanic highlands rich in minerals.' },
+  { key: 'valles', name: 'Valles Canyon', level: 7, color: '#e3874c', alt: '#d97b42', desc: 'Vast canyon with sheltered farmland.' },
+  { key: 'polar', name: 'Polar Ice', level: 10, color: '#e8d9d2', alt: '#dccbc3', desc: 'Frozen water reserves near the pole.' },
+];
+export function regionOf(i: number, j: number) {
+  if (i >= 4 && i <= 13 && j >= 4 && j <= 13) return 0;
+  if (j < 4) return 1;
+  if (i > 13) return 2;
+  return 3;
+}
+
+// ---------- NFT marketplace (in-game collectibles, not minted on-chain yet) ----------
+export type Rarity = 'Common' | 'Rare' | 'Epic' | 'Legendary';
+export interface CatItem {
+  id: string; name: string; tab: string; art: string; rarity: Rarity; price: number; cur: 'coins' | 'mars';
+  desc: string; supply?: number; effect?: { kind: string; v: number }; place?: string; level?: number;
+}
+export const MARKET_TABS = ['Land', 'Buildings', 'Spaceships', 'Colonists', 'Robot Workers', 'Limited Edition'];
+export const CATALOG: CatItem[] = [
+  { id: 'land_plain', name: 'Red Plains Parcel', tab: 'Land', art: 'land', rarity: 'Common', price: 400, cur: 'coins', desc: '2×2 digital land deed. Crops on it grow 25% faster.', place: 'land' },
+  { id: 'land_ridge', name: 'Olympus Ridge Deed', tab: 'Land', art: 'land', rarity: 'Rare', price: 30, cur: 'mars', desc: 'Premium 2×2 deed. +25% crop speed, +colony value.', place: 'land', level: 4 },
+  { id: 'land_canyon', name: 'Valles Canyon Estate', tab: 'Land', art: 'land', rarity: 'Epic', price: 80, cur: 'mars', desc: 'Epic 2×2 estate with rare minerals.', place: 'land', supply: 250, level: 7 },
+  { id: 'b_datacenter', name: 'Genesis Data Center', tab: 'Buildings', art: 'hf_datacenter', rarity: 'Epic', price: 120, cur: 'mars', desc: 'Rare building: +50% MARS mining.', place: 'datacenter', supply: 500 },
+  { id: 'b_dome', name: 'Crystal Greenhouse', tab: 'Buildings', art: 'hf_dome', rarity: 'Rare', price: 2400, cur: 'coins', desc: 'Rare building: crops grow 20% faster.', place: 'dome' },
+  { id: 'b_biodome', name: 'Eden Biodome', tab: 'Buildings', art: 'greenhouse', rarity: 'Legendary', price: 220, cur: 'mars', desc: 'Legendary park: +6 colonists, +10% production.', place: 'biodome', supply: 100 },
+  { id: 's_rocket', name: 'Starhopper Rocket', tab: 'Spaceships', art: 'hf_rocket', rarity: 'Common', price: 900, cur: 'coins', desc: 'Collectible spaceship. +2% colony value.', effect: { kind: 'value', v: 2 } },
+  { id: 's_racer', name: 'Nebula Racer', tab: 'Spaceships', art: 'ship_rare', rarity: 'Epic', price: 90, cur: 'mars', desc: 'Epic racer. +8% delivery rewards.', effect: { kind: 'delivery', v: 8 }, supply: 300 },
+  { id: 's_shuttle', name: 'Ares Shuttle', tab: 'Spaceships', art: 'shuttle', rarity: 'Legendary', price: 260, cur: 'mars', desc: 'Legendary shuttle. +15% delivery rewards.', effect: { kind: 'delivery', v: 15 }, supply: 50 },
+  { id: 'c_hero', name: 'Commander Rex', tab: 'Colonists', art: 'hf_hero', rarity: 'Rare', price: 1200, cur: 'coins', desc: 'Assign: +10% crop growth speed.', effect: { kind: 'crop', v: 10 } },
+  { id: 'c_sci', name: 'Dr. Nova Reyes', tab: 'Colonists', art: 'colonist_sci', rarity: 'Epic', price: 70, cur: 'mars', desc: 'Assign: +15% factory speed.', effect: { kind: 'factory', v: 15 } },
+  { id: 'c_eng', name: 'Engineer Bolt', tab: 'Colonists', art: 'colonist_eng', rarity: 'Rare', price: 1500, cur: 'coins', desc: 'Assign: +10% factory speed.', effect: { kind: 'factory', v: 10 } },
+  { id: 'r_worker', name: 'Harvest Bot H-1', tab: 'Robot Workers', art: 'hf_robot', rarity: 'Common', price: 800, cur: 'coins', desc: 'Assign: +1 bonus crop per harvest (20% chance → 35%).', effect: { kind: 'yield', v: 20 } },
+  { id: 'r_combat', name: 'Titan Miner T-9', tab: 'Robot Workers', art: 'hf_combat', rarity: 'Epic', price: 85, cur: 'mars', desc: 'Assign: +25% MARS mining rate.', effect: { kind: 'mining', v: 25 }, supply: 400 },
+  { id: 'r_tank', name: 'Cargo Crawler', tab: 'Robot Workers', art: 'hf_tank', rarity: 'Rare', price: 1800, cur: 'coins', desc: 'Assign: +10% delivery rewards.', effect: { kind: 'delivery', v: 10 } },
+  { id: 'l_golden', name: 'Golden Rocket Trophy', tab: 'Limited Edition', art: 'golden', rarity: 'Legendary', price: 300, cur: 'mars', desc: 'Season 1 limited trophy. +10% colony value.', effect: { kind: 'value', v: 10 }, supply: 100 },
+  { id: 'l_planet', name: 'Genesis Planet Token', tab: 'Limited Edition', art: 'g_planet', rarity: 'Epic', price: 150, cur: 'mars', desc: 'Founders collectible. +5% all production.', effect: { kind: 'factory', v: 5 }, supply: 1000 },
+  { id: 'l_drone', name: 'Prototype Courier Drone', tab: 'Limited Edition', art: 'hf_drone', rarity: 'Rare', price: 2000, cur: 'coins', desc: 'Limited drone skin. +5% delivery rewards.', effect: { kind: 'delivery', v: 5 }, supply: 750 },
+];
+export const RARITY_COLORS: Record<Rarity, string> = { Common: '#9fb3c8', Rare: '#38bdf8', Epic: '#c084fc', Legendary: '#fbbf24' };
+
+export const DEMO_NAMES = ['NovaFarmer', 'RedDustRick', 'SatoshiOnMars', 'OlympusQueen', 'HodlHarvester', 'CraterChad', 'LunaLlama', 'GweiGoatKing', 'PhobosPhil', 'DeimosDiva',
+  'BlockBarn', 'MinerMira', 'ValleyViking', 'PolarPete', 'CornCoinCarl', 'ZetaZara', 'RoverRaj', 'DroneDana', 'HashHana', 'MarsMaxi'];
+export const GUILDS = [
+  { id: 'g1', name: 'Red Planet DAO', tag: 'RPD', members: 48, emblem: '🔴', power: 98200, desc: 'Top-ranked farming alliance. Daily co-op orders.' },
+  { id: 'g2', name: 'Olympus Miners', tag: 'OLM', members: 36, emblem: '⛏️', power: 76500, desc: 'MARS mining specialists sharing hash boosts.' },
+  { id: 'g3', name: 'Goat Gang Guild', tag: 'GGG', members: 29, emblem: '🐐', power: 51400, desc: 'Chill dairy farmers. Cheese is life.' },
+  { id: 'g4', name: 'Shuttle Seekers', tag: 'SHS', members: 22, emblem: '🚀', power: 44800, desc: 'Racing to the Interplanetary Spaceport.' },
+];
