@@ -21,9 +21,19 @@ await p.click('#play', { force: true }); await p.waitForTimeout(1400); await sho
 // plant
 await tapObj('plot', 0); await shot('03_plant_panel');
 await click('button.seed[data-c="wheat"]'); await p.waitForTimeout(400);
-await click('[data-a="plant-all"]'); await p.waitForTimeout(600); await shot('04_planted');
+console.log('planted', await S(() => window.__mcc.S.objects.filter(o => o.t === 'plot' && o.crop).length)); await p.waitForTimeout(300); await shot('04_planted');
 await p.waitForTimeout(2500); await shot('05_ripe');
-await tapObj('plot', 0); await p.waitForTimeout(400); await shot('06_harvest_wave'); await p.waitForTimeout(1500);
+await tapObj('plot', 0); await p.waitForTimeout(500); await shot('06_sickle_bubble', 'sickle_bubble');
+// swipe-to-farm: drag the sickle across the remaining ripe plots (must not pan the camera)
+{ const cam0 = await S(() => ({ ...window.__mcc.W.cam })); const tb = await p.locator('#tool .tool-b').boundingBox();
+  if (!tb) errs.push('no sickle tool bubble'); else {
+    const pts = await S(() => window.__mcc.S.objects.filter(o => o.t === 'plot' && o.crop).map(o => window.__mcc.atObj(o)));
+    await p.mouse.move(tb.x + tb.width / 2, tb.y + tb.height / 2); await p.mouse.down();
+    for (const q of pts) await p.mouse.move(q.x, q.y - 24, { steps: 6 });
+    await shot('06b_swipe'); await p.mouse.up(); await p.waitForTimeout(400);
+    const cam1 = await S(() => ({ ...window.__mcc.W.cam })); if (Math.hypot(cam1.x - cam0.x, cam1.y - cam0.y) > 1) errs.push('camera panned during tool drag');
+    console.log('ripe after swipe', await S(() => window.__mcc.S.objects.filter(o => o.t === 'plot' && o.crop).length), 'of', pts.length); } }
+await shot('06_harvest_wave'); await p.waitForTimeout(1500);
 console.log('items after harvest', JSON.stringify(await S(() => window.__mcc.S.items)));
 // delivery
 await click('[data-nav="missions"]'); await shot('07_missions');
