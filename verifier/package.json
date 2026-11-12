@@ -1,0 +1,8 @@
+{
+  "name": "mcc-usdt-verifier",
+  "private": true,
+  "type": "module",
+  "description": "Reference backend for crediting Mars Crypto Colony USDT top-ups. NOT deployed. Review, harden and host it yourself.",
+  "scripts": { "start": "node server.mjs" },
+  "dependencies": { "ethers": "^6.13.0", "express": "^4.21.0" }
+}
