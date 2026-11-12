@@ -10,8 +10,8 @@ import express from 'express';
 import { JsonRpcProvider, Interface, getAddress, parseUnits } from 'ethers';
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
-const TREASURY = process.env.TREASURY_ADDRESS; // REQUIRED
-if (!TREASURY) { console.error('Set TREASURY_ADDRESS'); process.exit(1); }
+const TREASURY = process.env.TREASURY_ADDRESS; // EVM treasury (required for /verify)
+if (!TREASURY && !process.env.TON_TREASURY_ADDRESS) { console.error('Set TREASURY_ADDRESS and/or TON_TREASURY_ADDRESS'); process.exit(1); }
 const NETS = {
   56: { rpc: process.env.RPC_56 || 'https://bsc-rpc.publicnode.com', usdt: '0x55d398326f99059fF775485246999027B3197955', decimals: 18, conf: 3 },
   137: { rpc: process.env.RPC_137 || 'https://polygon-bor-rpc.publicnode.com', usdt: '0xc2132D05D31c914a87C6611C10748AEb04B58e8F', decimals: 6, conf: 5 },
@@ -31,6 +31,7 @@ app.use((req, res, next) => { res.set('Access-Control-Allow-Origin', process.env
 
 app.post('/verify', async (req, res) => {
   try {
+    if (!TREASURY) return res.status(500).json({ ok: false, error: 'TREASURY_ADDRESS not set' });
     const { chainId, txHash, usdt, player } = req.body || {};
     const net = NETS[Number(chainId)]; const pkg = PACKAGES.find(p => p.usdt === String(usdt));
     if (!net || !pkg || !/^0x[0-9a-fA-F]{64}$/.test(txHash || '')) return res.status(400).json({ ok: false, error: 'bad request' });
@@ -53,6 +54,32 @@ app.post('/verify', async (req, res) => {
     db.txs[key] = { from, player: player || from, coins: pkg.coins, usdt: pkg.usdt, at: new Date().toISOString() };
     db.balances[player || from] = (db.balances[player || from] || 0) + pkg.coins; persist();
     res.json({ ok: true, coins: pkg.coins, from, confirmations: confs });
+  } catch (e) { console.error(e); res.status(500).json({ ok: false, error: 'verifier error' }); }
+});
+// ---- TON (USD₮ jetton) top-ups from the Telegram Mini App ----
+// Client sends { order: "MCC-XXXXX", queryId, player: "<raw TON address>", usdt: "25" }.
+// Verified via the toncenter v3 indexer: incoming, non-aborted USD₮ transfer to TON_TREASURY with exact amount,
+// matching query_id + comment, from the player. TODO production: bind `player` to a TON Connect ton_proof session.
+const TON_TREASURY = process.env.TON_TREASURY_ADDRESS; const TON_USDT = 'EQCxE6mUtQJKFnGfaROTKOt1lZbDiiX1kCixRv7Nw2Id_sDs';
+const TONCENTER = process.env.TONCENTER_API || 'https://toncenter.com/api/v3';
+app.post('/verify-ton', async (req, res) => {
+  try {
+    if (!TON_TREASURY) return res.status(500).json({ ok: false, error: 'TON_TREASURY_ADDRESS not set' });
+    const { order, queryId, player, usdt } = req.body || {}; const pkg = PACKAGES.find(p => p.usdt === String(usdt));
+    if (!pkg || !/^MCC-[A-Z0-9]{5}$/.test(order || '') || !/^\d{1,20}$/.test(queryId || '') || !player) return res.status(400).json({ ok: false, error: 'bad request' });
+    const want = String(BigInt(pkg.usdt) * 1000000n);
+    const h = process.env.TONCENTER_KEY ? { 'X-API-Key': process.env.TONCENTER_KEY } : {};
+    const r = await fetch(`${TONCENTER}/jetton/transfers?owner_address=${encodeURIComponent(TON_TREASURY)}&jetton_master=${TON_USDT}&direction=in&limit=200&sort=desc`, { headers: h });
+    const j = await r.json(); const norm = a => String(a || '').toUpperCase();
+    // toncenter returns raw "0:HEX" addresses; pass TON_TREASURY / player in raw form for exact comparison.
+    const m = (j.jetton_transfers || []).find(t => !t.transaction_aborted && t.amount === want && t.query_id === queryId
+      && t.decoded_forward_payload?.comment === order && norm(t.source) === norm(player) && norm(t.destination) === norm(TON_TREASURY));
+    if (!m) return res.status(202).json({ ok: false, pending: true });
+    const key = `ton:${m.transaction_hash}`;
+    if (db.txs[key]) return res.json({ ok: false, error: 'already credited' });
+    db.txs[key] = { from: m.source, player, coins: pkg.coins, usdt: pkg.usdt, order, at: new Date().toISOString() };
+    db.balances[player] = (db.balances[player] || 0) + pkg.coins; persist();
+    res.json({ ok: true, coins: pkg.coins });
   } catch (e) { console.error(e); res.status(500).json({ ok: false, error: 'verifier error' }); }
 });
 app.get('/health', (_q, r) => r.json({ ok: true }));
