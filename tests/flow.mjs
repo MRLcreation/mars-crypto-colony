@@ -44,6 +44,8 @@ await click('[data-a="deliver"]:not([disabled])'); await p.waitForTimeout(900); 
 await click('[data-a="debug"]'); await click('[data-a="dbg"][data-k="coins"]'); await click('[data-a="dbg"][data-k="lvl"]'); await p.waitForTimeout(800); await shot('10_levelup');
 await click('#sheet.show [data-a="lvl-next"]'); await p.waitForTimeout(500);
 await click('[data-a="debug"]'); await click('[data-a="dbg"][data-k="lvl"]'); await p.waitForTimeout(800); await click('#sheet.show [data-a="lvl-next"]'); await p.waitForTimeout(500);
+// each level-up reveals a new zone (fog clears + camera glide); let both reveals finish
+await p.waitForTimeout(8000); await shot('10b_region_revealed');
 await click('#buildBtn'); await shot('11_build_menu'); await click('[data-a="tab"][data-t="production"]');
 await click('[data-a="build"][data-b="bakery"]'); await p.waitForTimeout(700); await shot('12_placing');
 await click('[data-a="place-ok"]'); await p.waitForTimeout(1200); await shot('13_built', 'colony');

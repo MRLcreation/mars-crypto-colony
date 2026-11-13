@@ -10,6 +10,8 @@ await p.screenshot({ path: `screenshots/after_colony_${tag}.png` });
 // fps over 2s
 const fps = await p.evaluate(() => new Promise(r => { let n = 0; const t0 = performance.now(); const f = () => { n++; if (performance.now() - t0 < 2000) requestAnimationFrame(f); else r(n / 2); }; requestAnimationFrame(f); }));
 console.log('fps (headless, software raster)', fps);
+// late game: whole map revealed so the camera can travel far from the outpost
+await p.evaluate(() => { window.__mcc.S.revealed = 12; });
 // fling far beyond the world edge: rubber band then spring back inside
 const c0 = await cam(); await p.mouse.move(vp.width / 2, vp.height / 2); await p.mouse.down();
 for (let k = 1; k <= 30; k++) await p.mouse.move(vp.width / 2 + k * 60, vp.height / 2 + k * 40);
