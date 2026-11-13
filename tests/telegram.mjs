@@ -42,6 +42,7 @@ const shot = (n) => p.screenshot({ path: `screenshots/telegram_${n}.png` });
 await p.goto(URL + '?debug=1'); await p.waitForSelector('#splash.ready', { timeout: 20000 }); await p.waitForTimeout(600);
 await shot('splash');
 await p.click('#play', { force: true }); await p.waitForTimeout(1500);
+await p.evaluate(() => { document.querySelector('[data-a="tut-skip"]')?.click(); window.__mcc?.guide?.skip?.(); }); await p.waitForTimeout(400);
 const calls = await p.evaluate(() => window.__tgCalls.map(c => c[0]));
 ok('ready() called', calls.includes('ready')); ok('expand() called', calls.includes('expand')); ok('disableVerticalSwipes() called', calls.includes('disableVerticalSwipes'));
 ok('header/background/bottom bar colors set', ['setHeaderColor', 'setBackgroundColor', 'setBottomBarColor'].every(c => calls.includes(c)));

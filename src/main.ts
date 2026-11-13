@@ -4,6 +4,7 @@ import '@fontsource/baloo-2/latin-700.css';
 import './style.css';
 import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm, WALK_FRAMES, startReveal } from './world';
 import { buildHud, tick, tutRender, updateHud, debugApi } from './game';
+import { guideApi } from './guide';
 import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY, rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } from './state';
 import { initTelegram, inTelegram, startParam, tgUser, cloudLoad } from './telegram';
 import { initTon } from './ton';
@@ -51,5 +52,6 @@ async function boot() {
   if (DEBUG) Object.assign((window as any).__mcc, { hasLab: true, fx: { rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } });
   if (DEBUG) (window as any).__mcc.atObj = (o: any) => { const c = objCenter(o); return w2s(c.x, c.y); };
   if (DEBUG) (window as any).__mcc.at = (t: string, n = 0) => { const o = S.objects.filter(x => x.t === t)[n]; if (!o) return null; const c = objCenter(o); return w2s(c.x, c.y); };
+  if (DEBUG) (window as any).__mcc.guide = guideApi();
 }
 boot();

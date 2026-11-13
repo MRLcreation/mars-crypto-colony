@@ -9,6 +9,8 @@ import { NETWORKS, TOPUP_PACKAGES, netByKey, TREASURY_ADDRESS, TON_TREASURY_ADDR
 import { inTelegram, tgUser, showBack, hideBack, shareLink, openLink } from './telegram';
 import { TONW, initTon, tonConnect, tonDisconnect, refreshTonBalance, tonPay, tonTreasuryOk, mountTonButton } from './ton';
 import { sfx } from './sound';
+import { renderGuide as tutRenderImpl, guideTick, skipGuide, replayGuide, guideNext, guideSpeed, guideFast, guideFastMs, isGuiding, guideDone, guideApi, markGuide, focusGoal, migrateGuide } from './guide';
+export function tutRender() { tutRenderImpl(); }
 
 const $ = (s: string) => document.querySelector(s) as HTMLElement;
 const NET_COIN: Record<string, string> = { bsc: 'c_bnb', polygon: 'c_pol', ethereum: 'c_eth', arbitrum: 'c_arb', ton: 'c_ton', tron: 'c_trx' };
@@ -31,18 +33,25 @@ const cur = (c: 'coins' | 'mars', n: number) => `${ic(c === 'coins' ? 'coin' : '
 // =============================== HUD ===============================
 export function buildHud() {
   setupTool();
+  migrateGuide();
   $('#hud').innerHTML = `
-  <div class="hud-row">
-    <div class="pill lvl" data-a="profile"><div class="star"><span id="h-lvl">1</span></div><div class="xpbar"><i id="h-xp"></i></div></div>
-    <div class="pill" data-a="storage" id="h-coins-pill">${ic('coin')}<b id="h-coins">0</b><span class="plus" data-a="wallet">+</span></div>
-    <div class="pill mars" data-a="mars-info" id="h-mars-pill">${ic('token')}<b id="h-mars">0</b><span class="plus" data-a="market">+</span></div>
-  </div>
-  <div class="hud-row r2">
-    <div class="pill usdt" data-a="wallet">${ic('usdt')}<b id="h-usdt">--</b></div>
-    <div class="chip" data-a="networks" id="h-net"></div>
-    <div class="pill sm" data-a="storage" id="h-store-pill">${ic('i_crate')}<b id="h-store">0/60</b></div>
-    <div class="pill sm" data-a="profile">${ic('i_colonist')}<b id="h-pop">2</b></div>
-    <button class="btn-wallet" data-a="wallet" id="h-wallet">Connect Wallet</button>
+  <div class="hud-bar">
+    <div class="pill lvl" data-a="profile" title="Profile and settings">
+      <div class="xp-ring"><svg viewBox="0 0 36 36" aria-hidden="true"><circle class="xr-bg" cx="18" cy="18" r="15.5" fill="none" stroke-width="3"/><circle class="xr-fg" id="h-xp-ring" cx="18" cy="18" r="15.5" fill="none" stroke-width="3" pathLength="100" stroke-dasharray="0 100" transform="rotate(-90 18 18)"/></svg>
+        <span id="h-lvl">1</span>
+      </div>
+      <div class="lvl-meta"><small>LEVEL</small><div class="xpbar"><i id="h-xp"></i></div></div>
+    </div>
+    <div class="pill res" data-a="storage" id="h-coins-pill">${ic('coin')}<b id="h-coins">0</b><span class="plus" data-a="wallet" title="Top up">${ic('i_plus', 'ic sm')}</span></div>
+    <div class="pill res mars" data-a="mars-info" id="h-mars-pill">${ic('token')}<b id="h-mars">0</b></div>
+    <div class="pill res rp" data-a="research" id="h-rp-top">${ic('i_rp')}<b id="h-rp-top-n">0</b></div>
+    <div class="pill sm store" data-a="storage" id="h-store-pill">${ic('i_crate')}<b id="h-store">0/60</b></div>
+    <div class="pill sm pop" data-a="profile" id="h-pop-pill">${ic('i_colonist')}<b id="h-pop">2</b></div>
+    <div class="hud-crypto" id="h-crypto">
+      <div class="pill usdt" data-a="wallet">${ic('usdt')}<b id="h-usdt">--</b></div>
+      <div class="chip" data-a="networks" id="h-net"></div>
+      <button class="btn-wallet" data-a="wallet" id="h-wallet">Connect Wallet</button>
+    </div>
   </div>`;
   $('#side').innerHTML = `
     <button class="round rp" data-a="research" id="h-rp-pill" title="Research Points · Tech Tree">${ic('i_rp', 'ic r')}<b id="h-rp">0</b></button>
@@ -58,18 +67,24 @@ export function buildHud() {
 let lastCoins = -1;
 export function updateHud() {
   $('#h-lvl').textContent = String(S.level);
-  const span = xpForNext() - xpForCur(); $('#h-xp').style.width = (S.level >= MAX_LEVEL ? 100 : Math.min(100, ((S.xp - xpForCur()) / span) * 100)) + '%';
+  const span = xpForNext() - xpForCur(); const pct = S.level >= MAX_LEVEL ? 100 : Math.min(100, ((S.xp - xpForCur()) / span) * 100);
+  $('#h-xp').style.width = pct + '%';
+  const ring = $('#h-xp-ring'); if (ring) ring.setAttribute('stroke-dasharray', `${pct.toFixed(1)} 100`);
   $('#h-coins').textContent = fmt(S.coins); $('#h-mars').textContent = fmt(S.mars);
   if (lastCoins >= 0 && S.coins !== lastCoins) bumpEl('#h-coins-pill'); lastCoins = S.coins;
   $('#h-store').textContent = `${storageUsed()}/${storageCap()}`;
   $('#h-store-pill').classList.toggle('full', storageUsed() >= storageCap());
   $('#h-pop').textContent = String(population());
   $('#h-rp').textContent = fmt(S.rp); $('#h-rp-pill').classList.toggle('on', !!labObj() || S.rp > 0);
+  const rpTop = $('#h-rp-top'); if (rpTop) { rpTop.classList.toggle('on', !!labObj() || S.rp > 0); const n = $('#h-rp-top-n'); if (n) n.textContent = fmt(S.rp); }
   const n = netByKey(S.netKey);
   $('#h-net').innerHTML = `${ic(netCoin(n.key), 'ic coin')}${innerWidth < 500 ? n.short : n.name}${!isTon() && WAL.address && WAL.chainId !== n.chainId ? ic('i_warn', 'ic sm') : ''}`;
   const ton = isTon(); const addr = ton ? TONW.address : WAL.address;
   $('#h-usdt').textContent = ton ? (TONW.address ? (TONW.loading ? '…' : TONW.usdt ?? '--') : '--') : (WAL.address ? (WAL.loading ? '…' : WAL.usdt ?? '--') : '--');
-  const wb = $('#h-wallet'); wb.textContent = addr ? (ton ? shortTon(addr) : shortAddr(addr)) : (innerWidth < 500 ? 'Connect' : 'Connect Wallet'); wb.classList.toggle('on', !!addr);
+  const wb = $('#h-wallet'); if (wb) { wb.textContent = addr ? (ton ? shortTon(addr) : shortAddr(addr)) : (innerWidth < 500 ? 'Connect' : 'Connect Wallet'); wb.classList.toggle('on', !!addr); }
+  // hide USDT / network / connect until a wallet is used, or after the guide (level 3+)
+  const cryptoOn = !!addr || !!S.sawWallet || (guideDone() && S.level >= 3);
+  document.body.classList.toggle('crypto-show', cryptoOn);
   ($('#b-sound img') as HTMLImageElement).src = A(S.sound ? 'i_sound' : 'i_mute');
   ensureDaily();
   $('#dot-missions').classList.toggle('show', dailyList().some(d => (S.daily.prog[d.key] || 0) >= d.goal && !S.daily.claimed[d.key]) || S.orders.some(o => hasItems(o.req)));
@@ -80,7 +95,7 @@ function bumpEl(sel: string) { const e = $(sel); if (!e) return; e.classList.rem
 
 function renderQuests() {
   const slots: string[] = [];
-  const tut = TUT[S.tutorial]; if (tut) slots.push(`<div class="q tut" data-a="tut-focus">${ic(tut.icon)}<div><b>${tut.short}</b><small>Tutorial</small></div></div>`);
+  
   for (const o of S.orders) { if (slots.length >= 3) break;
     const [k, v] = Object.entries(o.req)[0] as [ItemKey, number]; const have = Math.min(v, S.items[k]);
     const ready = hasItems(o.req);
@@ -101,6 +116,8 @@ on('hud', () => updateHud()); on('sfx', (k: string) => sfx(k as any)); on('quest
 on('wallet', () => { updateHud(); if (openPanel === 'wallet') renderPanel(); });
 on('txs', () => { if (openPanel === 'wallet' || openPanel === 'history') renderPanel(); });
 on('coinburst', (n: number) => flyIcons('coin', W.vw / 2, W.vh / 2, '#h-coins-pill', Math.min(18, 6 + Math.floor(n / 300))));
+on('goal-act', (name: string) => { if (name === 'missions') openPanel_('missions'); else if (name === 'build') openPanel_('build'); else if (name === 'research') { const l = labObj(); if (l) openPanel_('research', l); else openPanel_('build'); } });
+on('guide-close', () => { if (openPanel && openPanel !== 'levelup' && openPanel !== 'finale') closePanel(); });
 
 /** Fly item icons from a screen point to a HUD element in an arc (like the reference video). */
 export function flyIcons(icon: string, sx: number, sy: number, target: string, n = 6) {
@@ -132,7 +149,7 @@ function handleObj(o: Obj, viaBubble: boolean) {
   if (o.t === 'plot') {
     // Empty field: replant instantly with the remembered crop (first time: pick a crop once).
     // Empty: plant this plot with the remembered crop and offer the seed bag to swipe over more plots (tap the bag = plant the whole field).
-    if (!o.crop) { if (S.lastSeed && S.level >= CROPS[S.lastSeed].level && S.tutorial !== 0) { if (plantPlot(o, S.lastSeed)) { save(); } showTool('seed', o); return; } W.sel = o; openPanel_('plant', o); return; }
+    if (!o.crop) { if (S.lastSeed && S.level >= CROPS[S.lastSeed].level && S.guide !== 'plant' && S.guide !== 'pick-wheat') { if (plantPlot(o, S.lastSeed)) { save(); } showTool('seed', o); return; } W.sel = o; openPanel_('plant', o); return; }
     // Ripe: harvest it and show the sickle; drag it across plots to harvest them, or tap it to harvest everything ripe.
     if (t >= (o.plantedAt || 0) + (o.growMs || 0)) { if (harvestPlot(o)) { save(); } showTool('sickle', o); return; }
     W.sel = o; toast(`${ITEMS[CROPS[o.crop].item].name} ready in ${fmtTime((o.plantedAt || 0) + (o.growMs || 0) - t)}`); return;
@@ -148,7 +165,7 @@ function handleObj(o: Obj, viaBubble: boolean) {
     openPanel_('factory', o); return;
   }
   if (o.t === 'mining') { collectMining(o); return; }
-  if (o.t === 'lab') { if (researchReady()) { claimResearch(); return; } openPanel_('research', o); if (S.tutorial === 11) tutFocus(); return; }
+  if (o.t === 'lab') { if (researchReady()) { claimResearch(); return; } openPanel_('research', o); guideTick(); return; }
   if (o.t === 'hq') { openPanel_('missions'); return; }
   if (o.t === 'spaceport' && S.shuttle) { toast('The first interplanetary shuttle has landed here!', 'rocket'); return; }
   openPanel_('info', o);
@@ -164,7 +181,7 @@ function harvestPlot(o: Obj, delay = 0, quiet = false) {
     const s = objScreen(o); flyIcons(ITEMS[item].icon, s.x, s.y, '#h-store-pill', 2); sfx('harvest'); };
   if (delay) setTimeout(fx, delay); else fx();
   addXp(cd.xp); bump('harvest', qty);
-  if (S.tutorial === 1) tutNext();
+  guideTick();
   return true;
 }
 /** One-tap batch: every ripe plot, in a wave outward from the tapped one. */
@@ -194,31 +211,31 @@ function plantWave(plots: Obj[], crop: string, from?: Obj) {
   S.lastSeed = crop;
   list.slice(0, n).forEach((o, k) => {
     o.crop = crop; o.plantedAt = now();
-    o.growMs = S.tutorial <= 1 && crop === 'wheat' ? 6000 / TIME_SCALE : cropTimeMs(crop, onDeed(o.x, o.y));
+    o.growMs = guideFast() ? guideFastMs(cropTimeMs(crop, onDeed(o.x, o.y))) : cropTimeMs(crop, onDeed(o.x, o.y));
     setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 30, `-${cd.seed}`, '#ffd54a', 18); sparks(c.x, c.y - 10, 8, '#a3e635'); sfx('plant'); }, k * 90);
   });
   addCoins(-cd.seed * n, n > 1 ? `Planted ${n} ${ITEMS[cd.item].name}` : undefined);
   toast(n < list.length ? `Planted ${n} of ${list.length} plots — need more coins for the rest` : `Planted ${n} ${ITEMS[cd.item].name} plot${n > 1 ? 's' : ''}`, n < list.length ? 'need' : 'plant');
-  if (S.tutorial === 0) tutNext(); save();
+  guideTick(); save();
   return n;
 }
 function plant(o: Obj, crop: string) {
   const cd = CROPS[crop]; if (S.level < cd.level || o.crop) return;
   if (S.coins < cd.seed) { toast(`Need more: ${cd.seed - S.coins} coins`, 'need'); sfx('error'); return; }
   addCoins(-cd.seed); o.crop = crop; o.plantedAt = now();
-  o.growMs = S.tutorial <= 1 && crop === 'wheat' ? 6000 / TIME_SCALE : cropTimeMs(crop, onDeed(o.x, o.y));
+  o.growMs = guideFast() ? guideFastMs(cropTimeMs(crop, onDeed(o.x, o.y))) : cropTimeMs(crop, onDeed(o.x, o.y));
   const c = objCenter(o); floatText(c.x, c.y - 30, `-${cd.seed}`, '#ffd54a', 18); sfx('plant');
   S.lastSeed = crop;
-  if (S.tutorial === 0) tutNext(); save();
+  guideTick(); save();
 }
 /** Plants one plot (used by the swipe seed bag). */
 function plantPlot(o: Obj, crop: string) {
   const cd = CROPS[crop]; if (S.level < cd.level || o.crop || o.t !== 'plot') return false;
   if (S.coins < cd.seed) { toast(`Need more: ${cd.seed - S.coins} coins`, 'need'); sfx('error'); return false; }
   addCoins(-cd.seed); o.crop = crop; o.plantedAt = now(); poke(o);
-  o.growMs = S.tutorial <= 1 && crop === 'wheat' ? 6000 / TIME_SCALE : cropTimeMs(crop, onDeed(o.x, o.y));
+  o.growMs = guideFast() ? guideFastMs(cropTimeMs(crop, onDeed(o.x, o.y))) : cropTimeMs(crop, onDeed(o.x, o.y));
   const c = objCenter(o); floatText(c.x, c.y - 30, `-${cd.seed}`, '#ffd54a', 18); sparks(c.x, c.y - 10, 8, '#a3e635'); sfx('plant');
-  S.lastSeed = crop; if (S.tutorial === 0) tutNext();
+  S.lastSeed = crop; guideTick();
   return true;
 }
 function plantAllEmpty(crop: string) { closePanel(); const hq = S.objects.find(o => o.t === 'hq'); plantWave(S.objects.filter(o => o.t === 'plot' && !o.crop), crop, hq); }
@@ -244,13 +261,13 @@ function feedGoats(o: Obj, delay = 0) {
   let cost: Partial<Record<ItemKey, number>> | null = null;
   if (S.items.corn >= 1) cost = { corn: 1 }; else if (S.items.wheat >= 2) cost = { wheat: 2 };
   if (!cost) { toast('Need more: 1 Corn (or 2 Wheat) to feed goats', 'need'); sfx('error'); return; }
-  takeItems(cost); o.fedAt = now(); o.milkAt = now() + 40000 / TIME_SCALE / factorySpeed() / (1 + rs('milkspeed') / 100);
-  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, 'Yum!', '#bef264'); sparks(c.x, c.y - 30, 8, '#bef264'); sfx('plant'); }, delay); save();
+  takeItems(cost); o.fedAt = now(); o.milkAt = now() + (guideFast() && (S.stats.milk || 0) === 0 ? 8000 : 40000) / TIME_SCALE / factorySpeed() / (1 + rs('milkspeed') / 100);
+  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, 'Yum!', '#bef264'); sparks(c.x, c.y - 30, 8, '#bef264'); sfx('plant'); }, delay); save(); guideTick();
 }
 function collectMilk(o: Obj, delay = 0) {
   const mq = 2 + rs('milk'); if (!canStore(mq)) { toast('Need more storage!', 'need'); sfx('error'); return false; }
   addItem('milk', mq); o.fedAt = undefined; o.milkAt = undefined; S.stats.milk++; bump('milk'); addXp(4);
-  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, '+' + mq, '#fff'); const s = objScreen(o); flyIcons('milk', s.x, s.y, '#h-store-pill', 2); sfx('harvest'); }, delay); save();
+  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, '+' + mq, '#fff'); const s = objScreen(o); flyIcons('milk', s.x, s.y, '#h-store-pill', 2); sfx('harvest'); }, delay); save(); guideTick();
   return true;
 }
 const qSlots = () => 3 + (S.level >= 8 ? 1 : 0) + rs('queue');
@@ -258,8 +275,8 @@ function startJob(o: Obj) {
   const r = BUILDINGS[o.t].recipe!; const q = o.queue!;
   if (q.length >= qSlots()) { toast('Production queue is full', 'need'); sfx('error'); return; }
   if (!hasItems(r.in)) { toast('Need more: ' + missing(r.in), 'need'); sfx('error'); return; }
-  takeItems(r.in); const dur = (r.time * 1000) / TIME_SCALE / factorySpeed(); const lastEnd = q.length ? q[q.length - 1].endAt : now();
-  q.push({ endAt: Math.max(now(), lastEnd) + dur, dur }); sfx('plant'); save(); renderPanel();
+  takeItems(r.in); const dur = (guideFast() && S.stats.produced === 0 ? 8000 : r.time * 1000) / TIME_SCALE / factorySpeed(); const lastEnd = q.length ? q[q.length - 1].endAt : now();
+  q.push({ endAt: Math.max(now(), lastEnd) + dur, dur }); sfx('plant'); save(); renderPanel(); guideTick();
 }
 function collectFactory(o: Obj, delay = 0) {
   const r = BUILDINGS[o.t].recipe!; const t = now(); const done = o.queue!.filter(q => q.endAt <= t).length;
@@ -298,10 +315,61 @@ function buyLand(i: number, j: number) {
 }
 
 // ---------- placement ----------
-export function startPlace(t: string, deed?: string, nftUid?: number) {
+export function landCostAt(owned: number) { return 120 + Math.max(0, owned - 36) * 18; }
+/** Cheapest  w×h  footprint we can make valid by buying the fewest revealed, connected tiles. */
+function expandSpot(w: number, h: number, reserve: number): { i: number; j: number; buy: [number, number][] } | null {
+  let best: { i: number; j: number; buy: [number, number][]; score: number } | null = null;
+  for (let i = MAP_MIN; i <= MAP_MAX - w; i++) for (let j = MAP_MIN; j <= MAP_MAX - h; j++) {
+    const buy: [number, number][] = []; let ok = true, touch = false;
+    for (let a = 0; a < w && ok; a++) for (let b = 0; b < h; b++) {
+      const x = i + a, y = j + b;
+      if (!inMap(x, y) || isRoad(x, y) || objAt(x, y) || !isRevealed(x, y) || !regionUnlocked(regionOf(x, y))) { ok = false; break; }
+      if (isOwned(x, y)) touch = true; else buy.push([x, y]);
+    }
+    if (!ok || !buy.length) continue;
+    if (!touch) {
+      const N = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+      touch = buy.some(([x, y]) => N.some(([dx, dy]) => isOwned(x + dx, y + dy) || isRoad(x + dx, y + dy)));
+    }
+    if (!touch) continue;
+    let cost = 0, n = S.owned.length;
+    for (let k = 0; k < buy.length; k++) cost += landCostAt(n + k);
+    if (S.coins < cost + reserve) continue;
+    const score = buy.length * 200 + cost + Math.hypot(i - 9, j - 9);
+    if (!best || score < best.score) best = { i, j, buy, score };
+  }
+  return best;
+}
+function startPlace(t: string, deed?: string, nftUid?: number) {
   closePanel(); const b = BUILDINGS[t]; const w = deed ? 2 : b.w, h = deed ? 2 : b.h;
   let best: [number, number] | null = null;
   outer: for (let r = 0; r < 20; r++) for (let i = 8 - r; i <= 8 + r; i++) for (let j = 8 - r; j <= 8 + r; j++) if (placementValid(t, i, j, w, h, !!deed)) { best = [i, j]; break outer; }
+  if (!best && !deed) {
+    const exp = expandSpot(w, h, 0);
+    if (exp) {
+      let land = 0, n0 = S.owned.length;
+      for (let k = 0; k < exp.buy.length; k++) land += landCostAt(n0 + k);
+      const need = land + b.cost + (b.costMars || 0) - S.coins;
+      if (need > 0 && isGuiding() && need <= 500) addCoins(need, 'Colony fund: land for ' + b.name);
+      // buy in an order that stays connected to the colony
+      let left = [...exp.buy], guard = 0;
+      while (left.length && guard++ < 16) {
+        const next = left.find(([x, y]) => {
+          const N = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+          return N.some(([dx, dy]) => isOwned(x + dx, y + dy) || (isRoad(x + dx, y + dy) && N.some(([cx, cy]) => isOwned(x + dx + cx, y + dy + cy))));
+        });
+        if (!next) break;
+        const c = landCost(); if (S.coins < c) break;
+        addCoins(-c, 'Bought land tile'); S.owned.push(next[0] + ',' + next[1]);
+        left = left.filter(p => p !== next);
+      }
+      if (placementValid(t, exp.i, exp.j, w, h, false)) {
+        best = [exp.i, exp.j];
+        const n = exp.buy.length - left.length;
+        if (n) toast(`Claimed ${n} land tile${n > 1 ? 's' : ''} so ${b.name} can be placed`, 'built');
+      }
+    }
+  }
   const [i, j] = best || [6, 6];
   W.place = { t, i, j, w, h, deed }; (W.place as any).nft = nftUid;
   const c = iso(i + w / 2, j + h / 2); focusOn(c.x, c.y);
@@ -331,7 +399,7 @@ function confirmPlace() {
     S.objects.push(o); dustPuff(o); toast(`${b.name} built!`, 'built'); addXp(Math.max(5, Math.round(b.cost / 60)));
     syncAgents(); fillOrders();
     if (P.t === 'spaceport') setTimeout(() => startFinale(o), 900);
-    if (P.t === 'lab' && S.tutorial === 10) setTimeout(tutNext, 400);
+    if (P.t === 'lab' && isGuiding() && (S.rp || 0) < 25) S.rp = 25; setTimeout(guideTick, 400);
     if (P.t === 'plot' && b.cost && S.coins >= b.cost && !P.nft) { sfx('build'); save(); updateHud(); const keep = { ...P }; cancelPlace(); startPlace('plot'); void keep; return; }
   }
   sfx('build'); cancelPlace(); save(); updateHud();
@@ -344,6 +412,9 @@ export function openPanel_(name: string, arg?: any, tab?: string) {
   openPanel = name; panelArg = arg; panelTab = tab ?? defaultTab(name); renderPanel();
   document.querySelectorAll('#nav button').forEach(b => b.classList.toggle('on', (b as HTMLElement).dataset.nav === name));
   if (name === 'market') bump('market');
+  if (name === 'map') markGuide('map');
+  if (name === 'wallet') S.sawWallet = true;
+  setTimeout(() => guideTick(), 50);
 }
 function defaultTab(n: string) { return ({ market: 'Land', missions: 'deliveries', community: 'leaderboard', build: 'farm', wallet: 'wallet' } as any)[n] || ''; }
 function openSheet(html: string, name: string, cls = '') {
@@ -360,7 +431,12 @@ export function closePanel() {
   hideBack(); mountTonButton();
   const was = openPanel; $('#sheet').classList.remove('show'); $('#scrim').classList.remove('show'); openPanel = ''; W.sel = null;
   document.querySelectorAll('#nav button').forEach(b => b.classList.remove('on'));
-  if (was === 'levelup') afterLevelModal();
+  if (was === 'levelup') {
+    if (S.level >= 2) markGuide('lvl-2');
+    if (S.level >= 3) markGuide('lvl-3');
+    afterLevelModal();
+  }
+  setTimeout(() => guideTick(), 80);
 }
 export function renderPanel() {
   const f = (PANELS as any)[openPanel]; if (f) openSheet(f(panelArg), openPanel, openPanel === 'levelup' || openPanel === 'finale' ? 'modal' : '');
@@ -642,7 +718,13 @@ const COMM = {
      <div class="bal3"><div>${ic('i_city')}<b>${fmt(colonyValue())}</b><small>Colony value</small></div><div>${ic('i_rarity')}<b>${S.inv.length}</b><small>NFTs owned</small></div><div>${ic('i_colonist')}<b>${population()}</b><small>Population</small></div></div>
      <div class="bal3"><div>${ic('wheat')}<b>${fmt(S.stats.harvested)}</b><small>Harvested</small></div><div>${ic('hf_drone')}<b>${S.stats.deliveries}</b><small>Deliveries</small></div><div>${ic('i_factory')}<b>${S.stats.produced}</b><small>Goods made</small></div></div>
      <h3>Achievements</h3><div class="ach">${ach.map(([e, n, ok]) => `<div class="${ok ? 'ok' : ''}"><span>${ic(e, 'ic xl')}</span><small>${n}</small></div>`).join('')}</div>
-     ${S.inv.length ? `<h3>Collection</h3><div class="mini-col">${S.inv.slice(0, 12).map(i => ic(CATALOG.find(c => c.id === i.cat)!.art)).join('')}</div>` : ''}`;
+     ${S.inv.length ? `<h3>Collection</h3><div class="mini-col">${S.inv.slice(0, 12).map(i => ic(CATALOG.find(c => c.id === i.cat)!.art)).join('')}</div>` : ''}
+     <h3>Settings</h3>
+     <div class="row wrap settings-row">
+       <button class="btn ghost sm" data-a="sound">${ic(S.sound ? 'i_sound' : 'i_mute', 'ic sm')} Sound: ${S.sound ? 'On' : 'Off'}</button>
+       <button class="btn cyan sm" data-a="guide-replay">${ic('i_hand', 'ic sm')} Replay guide</button>
+     </div>
+     <p class="muted tiny">The play guide walks you through planting, harvesting, deliveries, goats, the Research Lab and the Bakery (levels 1 to 3).</p>`;
   },
   guilds() {
     const g = myGuild();
@@ -693,7 +775,7 @@ document.addEventListener('click', async e => {
     case 'go-ref': openPanel_('community', null, 'referral'); break;
     case 'mars-info': toast('MARS is the in-game token: earn it from mining, missions & deliveries', 'mars'); break;
     case 'sound': S.sound = !S.sound; save(); updateHud(); break;
-    case 'plant': { closePanel(); if (d.o === 'all') plantAllEmpty(d.c!); else { const o = obj(d.o); plantWave(fieldEmpties(o), d.c!, o); if (S.tutorial !== 0) showTool('seed', o); } break; }
+    case 'plant': { closePanel(); if (d.o === 'all') plantAllEmpty(d.c!); else { const o = obj(d.o); plantWave(fieldEmpties(o), d.c!, o); if (S.objects.some(x => x.t === 'plot' && !x.crop)) showTool('seed', o); } break; }
     case 'build-locked': { const lv = Number(d.lv); if (S.level < lv) { toast(`Unlocks at level ${lv}`, 'lock'); sfx('error'); } else toast('Maximum number already built', 'need'); break; }
     case 'tool-swap': { const a = TOOL.anchor; hideTool(); openPanel_('plant', a); break; }
     case 'job': startJob(obj(d.o)); break;
@@ -705,7 +787,7 @@ document.addEventListener('click', async e => {
     case 'place-cancel': cancelPlace(); break;
     case 'deliver': deliver(Number(d.o)); break;
     case 'skip-order': S.orders = S.orders.filter(o => o.id !== Number(d.o)); S.orders.push(makeOrder()); save(); renderPanel(); break;
-    case 'claim-daily': { const m = DAILY.find(x => x.key === d.k)!; if (S.daily.claimed[m.key]) break; S.daily.claimed[m.key] = true; addCoins(m.coins, `Daily mission: ${m.name}`); addMars(m.mars, 'Daily mission reward'); toast(`Mission reward: +${m.coins} coins, +${m.mars} MARS`, 'mars'); flyIcons('token', el.getBoundingClientRect().left, el.getBoundingClientRect().top, '#h-mars-pill', 5); save(); renderPanel(); break; }
+    case 'claim-daily': { const m = DAILY.find(x => x.key === d.k)!; if (S.daily.claimed[m.key]) break; S.daily.claimed[m.key] = true; addCoins(m.coins, `Daily mission: ${m.name}`); addMars(m.mars, 'Daily mission reward'); toast(`Mission reward: +${m.coins} coins, +${m.mars} MARS`, 'mars'); flyIcons('token', el.getBoundingClientRect().left, el.getBoundingClientRect().top, '#h-mars-pill', 5); save(); renderPanel(); guideTick(); break; }
     case 'buy-nft': buyNft(d.c!); break;
     case 'buy-listing': buyNft(d.c!, Number(d.p), d.l); break;
     case 'place-nft': { const it = S.inv.find(i => i.uid === Number(d.u))!; const c = CATALOG.find(x => x.id === it.cat)!;
@@ -742,8 +824,12 @@ document.addEventListener('click', async e => {
     case 'tech-speed': speedResearch(); break;
     case 'tech-claim': claimResearch(); break;
     case 'lab-upgrade': upgradeLab(); break;
-    case 'tut-focus': tutFocus(); break;
-    case 'tut-skip': S.tutorial = 99; save(); tutRender(); updateHud(); break;
+    case 'tut-focus': guideTick(); break;
+    case 'tut-skip': skipGuide(); updateHud(); break;
+    case 'guide-next': guideNext(); break;
+    case 'guide-speed': guideSpeed(); break;
+    case 'guide-replay': closePanel(); replayGuide(); updateHud(); break;
+    case 'goal-focus': { const g = (document.getElementById('goal') as HTMLElement); focusGoal(); break; }
     case 'dbg': debugAct(d.k!); break;
   }
 });
@@ -771,6 +857,7 @@ function deliver(id: number) {
   const o = S.orders.find(x => x.id === id); if (!o) return;
   if (!hasItems(o.req)) { toast('Need more: ' + missing(o.req), 'need'); sfx('error'); return; }
   takeItems(o.req); S.orders = S.orders.filter(x => x !== o);
+  markGuide('drone-sent');
   const coins = Math.round(o.coins * deliveryMul()); closePanel(); sfx('whoosh');
   const hq = S.objects.find(x => x.t === 'hq')!; const c = objCenter(hq); focusOn(c.x, c.y - 100);
   launchDrone(); toast(`Drone launched to ${o.from}!`, 'drone');
@@ -778,7 +865,7 @@ function deliver(id: number) {
     addCoins(coins, `Drone delivery to ${o.from}`); addXp(o.xp); if (o.mars) { addMars(o.mars, 'Delivery bonus'); toast(`Delivery bonus: +${o.mars} MARS`, 'mars'); }
     S.stats.deliveries++; bump('deliver'); floatText(c.x, c.y - 160, `+${coins}`, '#ffd54a', 30); sparks(c.x, c.y - 140, 18);
     const s = w2s(c.x, c.y - 140); flyIcons('coin', s.x, s.y, '#h-coins-pill', 8); sfx('coin'); toast(`Delivery complete! +${coins} coins`, 'coin');
-    const n = makeOrder(); n.readyAt = now() + 4000 * (1 - rs('drone') / 100); S.orders.push(n); if (S.tutorial === 2) tutNext(); save(); updateHud();
+    const n = makeOrder(); n.readyAt = now() + 4000 * (1 - rs('drone') / 100); S.orders.push(n); guideTick(); save(); updateHud();
   }, 1900);
   save();
 }
@@ -888,9 +975,9 @@ function startResearch(id: string) {
   if (st !== 'avail') { toast(S.level < t.level ? `Unlocks at level ${t.level}` : 'Research the connected technology first', 'lock'); sfx('error'); return; }
   if (S.rp < t.rp) { toast(`Need more: ${t.rp - S.rp} Research Points`, 'need'); sfx('error'); return; }
   if (S.coins < t.coins) { toast(`Need more: ${fmt(t.coins - S.coins)} coins`, 'need'); sfx('error'); return; }
-  S.rp -= t.rp; addCoins(-t.coins, `Research: ${t.name}`); const dur = researchMs(id); S.research.active = { id, endAt: now() + dur, dur };
+  S.rp -= t.rp; addCoins(-t.coins, `Research: ${t.name}`); const dur = (isGuiding() && S.research.done.length === 0) ? 8000 / TIME_SCALE : researchMs(id); S.research.active = { id, endAt: now() + dur, dur };
   const l = labObj(); if (l) { const c = objCenter(l); ring(c.x, c.y, '#a78bfa'); sparks(c.x, c.y - 80, 14, '#c4b5fd'); }
-  sfx('whoosh'); toast(`Research started: ${t.name} (${fmtTime(dur)})`, 'research'); if (S.tutorial === 11) tutNext(); save(); renderPanel();
+  sfx('whoosh'); toast(`Research started: ${t.name} (${fmtTime(dur)})`, 'research'); guideTick(); save(); renderPanel();
 }
 function speedResearch() {
   if (!S.research.active || researchReady()) return; const c = speedCost();
@@ -958,40 +1045,11 @@ function researchHtml() {
     <p class="muted tiny">Research effects apply to the whole colony right away and are saved with your game. Research Points also build up while you are away (up to 8 hours).</p>`;
 }
 
-// =============================== tutorial ===============================
-const TUT: Record<number, { short: string; text: string; icon: string }> = {
-  0: { short: 'Plant wheat', text: 'Welcome to Mars, Commander! Tap an empty <b>farm plot</b> and plant <b>wheat</b>.', icon: 'sprout' },
-  1: { short: 'Harvest wheat', text: 'When the wheat turns golden, <b>tap a ripe field</b>, then <b>drag the sickle</b> over the wheat.', icon: 'wheat' },
-  2: { short: 'Drone delivery', text: 'Open <b>Missions</b> and send a <b>drone delivery</b> to earn coins & XP.', icon: 'hf_drone' },
-  10: { short: 'Build a Research Lab', text: 'New tech unlocked! Tap <b>Build</b>, open the <b>Tech</b> tab and place a <b>Research Lab</b>. It makes <b>Research Points</b> over time.', icon: 'lab' },
-  11: { short: 'Start research', text: 'Tap your <b>Research Lab</b> to open the <b>Tech Tree</b> and start your first research. Upgrades boost farms, goats, factories, drones and mining.', icon: 'i_rp' },
-};
-export function tutRender() {
-  const t = TUT[S.tutorial]; const el = $('#tutorial');
-  if (!t) { el.classList.add('swap'); setTimeout(() => el.classList.remove('show', 'swap'), 260); delete el.dataset.step; W.pointerHint = null; document.querySelector('[data-nav="missions"]')?.classList.remove('pulse'); return; }
-  const html = `${ic('hf_hero', 'tut-av')}<div class="tut-b"><b class="tut-n">Commander Rex · Colony guide</b><p>${t.text}</p><button class="skip" data-a="tut-skip">Skip tutorial</button></div>`;
-  if (el.dataset.step === String(S.tutorial) && el.classList.contains('show')) { tutFocus(); return; }
-  const swap = () => { el.innerHTML = html; el.dataset.step = String(S.tutorial); el.classList.remove('swap'); el.classList.add('show'); };
-  // fade between steps instead of a hard cut
-  if (el.classList.contains('show')) { el.classList.add('swap'); setTimeout(swap, 260); } else swap();
-  tutFocus();
-}
-function tutFocus() {
-  const t = S.tutorial; document.querySelector('[data-nav="missions"]')?.classList.toggle('pulse', t === 2); $('#buildBtn').classList.toggle('pulse', t === 10);
-  if (t === 0) { const p = S.objects.find(o => o.t === 'plot' && !o.crop); if (p) { W.pointerHint = { i: p.x, j: p.y }; const c = iso(p.x + 0.5, p.y + 0.5); focusOn(c.x, c.y - 40); } }
-  else if (t === 1) { const p = S.objects.find(o => o.t === 'plot' && o.crop); if (p) W.pointerHint = { i: p.x, j: p.y }; }
-  else if (t === 11) { const l = labObj(); if (l) { W.pointerHint = { i: l.x + 0.5, j: l.y + 0.5 }; if (openPanel !== 'research') { const c = iso(l.x + 1, l.y + 1); focusOn(c.x, c.y - 40); } else W.pointerHint = null; } }
-  else W.pointerHint = null;
-}
-function tutNext() {
-  S.tutorial++;
-  if (S.tutorial === 2) { if (!S.orders.some(o => Object.keys(o.req).length === 1 && o.req.wheat && o.req.wheat <= 2)) { S.orders.unshift({ id: S.nextId++, req: { wheat: 2 }, coins: 60, xp: 10, mars: 2, from: 'Phobos Station', readyAt: 0 }); S.orders = S.orders.slice(0, 3); } }
-  if (S.tutorial === 12) { S.tutorial = 99; setTimeout(() => toast('Research started! Research Points keep coming while you play.', 'research'), 600); }
-  if (S.tutorial === 3) { S.tutorial = 99; setTimeout(() => { toast('Tutorial complete! +100 coins. Now grow your colony!', 'mission'); addCoins(100, 'Tutorial reward'); }, 2400); }
-  save(); tutRender(); updateHud();
-}
+// =============================== tutorial (implemented in src/guide.ts) ===============================
+// tutRender is exported from the guide import alias above.
 
 // =============================== ticking ===============================
+
 /** Level-ups reveal the next map zone: fog clears with a camera glide and a region banner. */
 function checkReveal() {
   if ((S.revealed || 1) >= S.level || reveal.zone >= 0 || W.place) return;
@@ -1000,14 +1058,9 @@ function checkReveal() {
   hideTool(); startReveal(zi); sfx('whoosh'); save();
   setTimeout(() => { const b = $('#banner'); b.innerHTML = `<small>New region revealed</small><b>${ZONES[zi].name}</b>`; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show'); sfx('fanfare'); }, 1300);
 }
-/** short research guide once the lab unlocks (after the main tutorial) */
-function checkLabGuide() {
-  if (S.tutorial !== 99 || S.level < 2 || (S as any).labGuide || !document.body.classList.contains('playing')) return;
-  (S as any).labGuide = true; if (labObj() && S.research.done.length) return; S.tutorial = labObj() ? 11 : 10; save(); tutRender(); updateHud();
-}
 let readyToasted = '';
 export function tick() {
-  checkListings(); checkReveal(); accrueRP(); checkLabGuide();
+  checkListings(); checkReveal(); accrueRP(); guideTick();
   const a = S.research.active; if (a && a.endAt <= now() && readyToasted !== a.id && openPanel !== 'finale' && openPanel !== 'levelup' && !document.body.classList.contains('cinematic')) { readyToasted = a.id; toast(`Research ready: ${TECH.find(t => t.id === a.id)!.name}. Tap the Lab to claim`, 'research'); sfx('coin'); }
   if (openPanel === 'research') liveResearch();
   document.querySelectorAll('.cd').forEach(e => { const t = Number((e as HTMLElement).dataset.to); e.textContent = fmtTime(t - now()); });
