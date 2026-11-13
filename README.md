@@ -12,13 +12,17 @@ npm start          # serves dist/ on $PORT (default 8080) with server.mjs (no de
 ```
 
 ### Debug / testing
-- `?debug=1`: timers run 8x faster and a bug button appears (+XP, +level, coins, MARS, fill goods, finish timers, jump to level 12, play the shuttle finale, reset save).
+- `?debug=1` (only in `npm run dev` or a test build made with `npm run build:test`; the production `npm run build` that Railway runs ignores it): timers run 8x faster and a bug button appears (+XP, +level, coins, MARS, fill goods, finish timers, jump to level 12, play the shuttle finale, reset save).
 - `?debug=1&autoplay`: skips the splash.
 - `node tests/flow.mjs` (or `VP=desk node tests/flow.mjs`): Playwright click-through of the whole game against `http://localhost:4173` (`PORT=4173 npm start`). Add `VIDEO=1` to record a video.
 - `node tests/telegram.mjs`: runs the game inside a mocked Telegram WebApp at 390x844 (SDK calls, safe areas, BackButton, haptics, Telegram identity, referral links, TON Connect, CloudStorage). Screenshots go to `screenshots/telegram_*.png`.
 - `node tests/camera.mjs` (or `VP=desk`): big map, rubber-band bounds, inertia, the off-screen indicator, zoomed-out overview, dust storm and an fps sample.
 - `node tests/zoomfix.mjs`: min zoom plus the four pan extremes at 1280x800, 1920x1080 and 390x844, checking that no void or map edge is visible. Screenshots go to `screenshots/zoomfix_*.png`.
 - `node tests/reveal.mjs`: progressive fog reveal (level 1, level 2, level 12, persistence after reload) and a zoomed-in recording of the walking colonists (`screenshots/reveal_*.png`, `screenshots/walk_closeup.png`, `screenshots/video/walking.webm`).
+- Browser tests need a test build: `npm run build:test && npx vite preview --port 4173`.
+- `node tests/playthrough.mjs`: a bot plays a fresh save from level 1 to 12 with the real game actions (harvest, plant, feed, milk, factories, mining, deliveries, land, every building, research, lab upgrades, the Spaceport finale) with accelerated time, and asserts no softlock, no negative resources, storage never over capacity, every level reached, every map zone revealed, research progress and the shuttle finale.
+- `node tests/research.mjs`: Research Lab + Tech Tree end to end (guide, building the lab, RP accrual, starting/claiming/speeding up research, locks, lab upgrade, every effect kind, persistence) at 390x844 and 1280x800. Screenshots go to `screenshots/research_*.png`.
+- `TAG=after node tests/scale.mjs`: ready badges, crops, goats and colonists at default zoom and zoomed in (`screenshots/scale_<TAG>_*.png`).
 - `node tests/noemoji.mjs`: opens every panel and tab and fails if any emoji (or unrendered template text) shows up in the UI.
 - The save is stored in `localStorage` under the key `mcc_save_v1`. Inside Telegram it is `mcc_save_v1_tg_<telegram user id>`, mirrored to Telegram CloudStorage.
 
@@ -29,6 +33,8 @@ npm start          # serves dist/ on $PORT (default 8080) with server.mjs (no de
 - **The map** is 36x36 playable tiles (4x the original), surrounded by a wide ring of non-interactive wilderness (same terrain, fading into dusty haze), so there is no visible edge or floating-island look. Ground colours blend between regions and there is no tile grid except while placing a building. Regions: Red Plains around the outpost, Olympus Ridge (east, level 4), Valles Canyon (west, level 7) and Polar Ice (north, level 10). Land that is revealed but not yet unlocked for building carries padlock signposts with the unlock level. Periodic dust storms roll through. Old saves keep working: the original 18x18 outpost keeps its coordinates.
 - **Progressive map reveal.** A new colony only sees its Home Outpost; everything else sits under soft drifting Mars dust with silhouettes of mesas, craters and the distant shuttle pad showing through. Every level reveals one zone (12 in total: Home Outpost, North Fields, East Fields, Olympus Ridge, West Fields, South Fields, Valles Canyon, Olympus Highlands, Deep Valles, Polar Ice, Polar Ice Cap, and at level 12 the Shuttle Landing Zone). On level-up the dust clears in a wave, the camera glides to the new zone and a short region banner appears. Fogged zones show an "Unlocks at Level N" marker with a padlock (the next one pulses gold), tapping fogged land tells you when it unlocks, and the camera is held to the revealed area plus a small margin. Reveal progress is saved (`revealed` in the save); older saves start with every zone up to their current level revealed.
 - **Colonists** walk outdoors in space suits with glass helmets (3 suited walkers with 4-frame walk cycles, plus the robot and rover). They path along open, revealed tiles around buildings, accelerate, slow down and turn smoothly, bounce in the low gravity, kick up small dust puffs on each step and cast a soft shadow.
+- **Research Lab and Tech Tree** (level 2, Build > Tech). The lab makes **Research Points (RP)** on its own, also while you are away (up to 8 hours); RP shows in the purple flask button on the right of the HUD. Upgrade it to an **Advanced Lab** (level 5) and **Advanced Lab II** (level 8) for 2, 5 and 9 RP per minute; the **Tech Hub** (level 9) adds +50% RP and 15% faster research. Tap the lab to open the Tech Tree: 5 branches (Agriculture, Livestock, Industry, Logistics, Mining) with 4 tiers each. Every node costs RP + coins, takes real time (one research at a time, speed it up with coins), needs the previous tier, a level and sometimes a node from another branch (cross links). Finished research is claimed by tapping the lab (a small "Done" badge appears) and its effect applies immediately: faster crops and bonus crops, faster milk, +1 milk, extra goat pens, faster factories, extra queue slots, better and faster drone deliveries, an extra order slot, faster MARS mining with a bigger buffer, and two new items from the mine (Iron Ore, Ice Crystals). Research is saved with the game. Two daily missions use it ("Complete a research project", "Earn 30 Research Points") and the colony guide walks you through the first lab and research once you reach level 2.
+- **Ready badges** (milk, factory goods, ripe crops, MARS, drone order ready at HQ, research done) are small soft circles with the item icon (about 30 px at the default phone zoom, max 36 px) that bob gently just above the building.
 - **Build** is a slide-up sheet with Houses, Farm, Factories, Crypto and Decor tabs. Each card shows the cost and what you get (for example "+4 colonists"). Locked items are greyed out with a padlock and "Lv N".
 
 ## Telegram Mini App
@@ -118,3 +124,42 @@ Run it on any always-on host (a separate Railway service works; it needs no port
 - `verifier/`: reference payment verifier for EVM and TON (not deployed)
 - `bot/`: Telegram bot that opens the Mini App
 - `tests/`: Playwright checks (flow, telegram, camera, noemoji)
+
+## Backend, cloud saves & admin panel
+
+`npm start` runs `server/index.mjs` (Express): it serves the built game, the player API under `/api` and the admin panel at `/admin`.
+Without `DATABASE_URL` it still serves the game; the client then stays on its local save (offline mode).
+
+| Part | Where |
+|---|---|
+| Postgres schema + migrations (run on boot) | `server/db.mjs` |
+| Player API: auth, cloud save, leaderboard, referrals, guilds, missions/events config, top-ups | `server/api.mjs` |
+| Telegram initData HMAC check, JWT, EIP-191 wallet link | `server/auth.mjs` |
+| REAL on-chain USDT verification (EVM receipts + Transfer log, TON via toncenter) | `server/chain.mjs` |
+| Anti-cheat limits + game numbers (keep in sync with `src/data.ts`, enforced by tests) | `server/rules.mjs` |
+| Admin API (cookie session, CSRF, audit log) | `server/admin.mjs` |
+| Admin UI (vanilla, no build step) | `admin/` |
+| Game client sync | `src/sync.ts` |
+
+**Environment variables (Railway service `mars-crypto-colony`)**
+
+| Variable | Needed for |
+|---|---|
+| `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` (set) |
+| `JWT_SECRET` | player sessions (set) |
+| `ADMIN_USERNAME`, `ADMIN_PASSWORD` | admin login (set; or `ADMIN_PASSWORD_HASH` with a bcrypt hash) |
+| `TELEGRAM_BOT_TOKEN` | Telegram sign-in (without it Telegram players get an anonymous device account) |
+| `TREASURY_ADDRESS` or `VITE_TREASURY_ADDRESS` | EVM USDT top-ups (server verification) |
+| `TON_TREASURY_ADDRESS` or `VITE_TON_TREASURY_ADDRESS` | TON USD₮ top-ups (`TONCENTER_KEY` optional) |
+| `RPC_56`, `RPC_137`, `RPC_1`, `RPC_42161` | optional private RPC URLs |
+
+**How coins from real payments are credited:** the client reports the tx hash (EVM) or order code (TON) right after sending;
+the server reads the chain itself, requires the exact USDT Transfer to the treasury with enough confirmations, records the top-up
+(unique per tx hash) and creates a ledger grant that the game applies on its next sync. Payments from a wallet other than the one
+linked to the account go to **Top-ups → Needs review** in the admin panel. Nothing is ever confirmed without the chain.
+
+**Tests:** `node tests/server.mjs` (API, auth, anti-cheat, top-ups with mocked RPC, admin) and `node tests/cloud.mjs` (browser:
+play → cloud save → reload restores, admin grant reaches the game, admin screenshots). Both need a Postgres server:
+`TEST_DATABASE_URL=postgres://user@host:port/postgres` (the tests create and drop their own database).
+
+The old `verifier/` stub is superseded by `server/chain.mjs` + `/api/topup/*` and is no longer needed.

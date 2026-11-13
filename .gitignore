@@ -6,3 +6,4 @@ screenshots/video
 verifier/node_modules
 verifier/credited.json
 .env*
+ADMIN_CREDENTIALS.txt
