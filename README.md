@@ -26,6 +26,9 @@ npm start          # serves dist/ on $PORT (default 8080) with server.mjs (no de
 - `node tests/noemoji.mjs`: opens every panel and tab and fails if any emoji (or unrendered template text) shows up in the UI.
 - The save is stored in `localStorage` under the key `mcc_save_v1`. Inside Telegram it is `mcc_save_v1_tg_<telegram user id>`, mirrored to Telegram CloudStorage.
 
+## First-time guide
+A new colony is walked through levels 1 and 2 (through level 3) by Commander Nova, a helmeted colonist. One short instruction appears at a time, with the rest of the screen dimmed and a pointing hand on exactly what to tap or drag: plant wheat, harvest with the sickle, send a drone delivery, reach level 2, look at the map reveal, build a Goat Pen and collect milk, build a Research Lab and start your first research, claim a daily mission, reach level 3, then build a Bakery and bake bread. Steps only advance when you do the action, and the guide adapts if you already did something. You can skip it, or replay it from Profile → Settings. After the guide, a "Next goal" chip on the left suggests what to do next.
+
 ## How to play (controls)
 - **Swipe to farm.** Tap a ripe field: it is harvested and a **sickle** bubble pops up above it. Drag the sickle across plots and every plot your finger passes over is harvested instantly. Tap the sickle without dragging to harvest **every** ripe plot in a wave. Empty fields work the same way with the **seed bag** (it remembers your last crop; the small button next to it changes the crop). Dragging a tool never pans the camera.
 - **Batch actions.** Tapping the sickle or seed bag without dragging harvests every ripe plot / plants the whole field in a wave. Tapping a goat pen feeds or collects every pen; tapping a ready factory collects every ready factory. There are no separate "harvest all / plant all" buttons: farming is done on the fields themselves.

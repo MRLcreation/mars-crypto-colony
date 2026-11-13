@@ -1,4 +1,6 @@
-:root { --navy:#13284d; --navy2:#1d3a6e; --orange:#ff7a1a; --orange2:#ff5400; --cyan:#22d3ee; --gold:#ffc83d; --green:#34c759; --cream:#fff8ef; --nav-h:66px;
+:root { --navy:#13284d; --navy2:#1d3a6e; --orange:#ff7a1a; --orange2:#ff5400; --cyan:#22d3ee; --gold:#ffc83d; --green:#34c759; --cream:#fff8ef; --nav-h:60px;
+  --glass:rgba(12,18,38,.78); --glass-2:rgba(16,24,48,.88); --glass-bd:rgba(255,255,255,.16); --teal:#2dd4bf;
+  --r-sm:10px; --r-md:16px; --r-lg:22px; --r-xl:28px; --shadow-hud:0 4px 14px rgba(0,0,0,.28), inset 0 1px 0 rgba(255,255,255,.16);
   --safe-b: max(env(safe-area-inset-bottom, 0px), var(--tg-safe-b, 0px)); --safe-t: max(env(safe-area-inset-top, 0px), var(--tg-safe-t, 0px)); }
 * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
 html,body { margin:0; height:100%; overflow:hidden; background:#b24a2a; font-family:'Baloo 2',system-ui,sans-serif; color:var(--navy); user-select:none; -webkit-user-select:none; overscroll-behavior:none; }
@@ -211,7 +213,7 @@ h3 { margin:16px 0 8px; font-size:17px; color:var(--navy2); }
 .toast.mission { background:linear-gradient(90deg,#7c3aed,#a855f7); } .toast.coin { background:linear-gradient(90deg,#c2410c,#f59e0b); } .toast.sold { background:linear-gradient(90deg,#86198f,#c026d3); }
 #placebar { position:fixed; left:10px; right:10px; bottom:calc(var(--nav-h) + 12px + var(--safe-b)); z-index:30; display:none; align-items:center; gap:8px; background:rgba(255,255,255,.96); border-radius:20px; padding:8px 10px; box-shadow:0 6px 20px rgba(0,0,0,.3); }
 #placebar.show { display:flex; animation:slideUp .3s; } .pb-t { flex:1; font:17px 'Lilita One'; } .pb-t small { display:block; font:12px 'Baloo 2'; color:#6b7a99; } #placebar .btn { width:54px; height:46px; font-size:22px; }
-body.placing #buildBtn, body.placing #tutorial { display:none; }
+body.placing #buildBtn { display:none; }
 #tutorial { position:fixed; left:8px; right:96px; bottom:calc(var(--nav-h) + 14px + var(--safe-b)); z-index:13; display:none; align-items:flex-end; gap:4px; pointer-events:none; }
 #tutorial.show { display:flex; animation:slideUp .4s; }
 .tut-av { width:64px; height:96px; object-fit:contain; filter:drop-shadow(0 4px 6px rgba(0,0,0,.3)); }
@@ -454,3 +456,188 @@ button:active:not(:disabled), .pill:active, .chip:active, .q:active { transform:
 #banner .ic.bn { width:34px; height:34px; vertical-align:-7px; }
 #banner .bn-fx { display:block; font:600 13px 'Baloo 2'; color:#475569; max-width:280px; margin:2px auto 0; }
 @media (max-width:420px) { .tech-detail { flex-wrap:wrap; } .tech-detail > .btn, .tech-detail > .tag { width:100%; text-align:center; } .tn small { font-size:9.5px; } }
+
+
+/* ============================================================
+   PRO LAYOUT — premium HUD, dock, panels, first-time guide
+   ============================================================ */
+
+/* ---- top resource bar: single glassy row ---- */
+#hud { padding: calc(8px + var(--safe-t)) 8px 0; z-index: 10; }
+.hud-bar { display:flex; align-items:center; gap:6px; pointer-events:none; }
+.hud-bar > * { pointer-events:auto; flex-shrink:0; }
+.pill { height:36px; padding:0 8px 0 4px; border-radius:18px; background:linear-gradient(180deg,rgba(22,32,62,.88),rgba(10,16,36,.92));
+  border:1.5px solid var(--glass-bd); box-shadow:var(--shadow-hud); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
+.pill b { font-size:15px; letter-spacing:.2px; }
+.pill .ic { width:24px; height:24px; }
+.pill.res { min-width:0; }
+.pill .plus { width:18px; height:18px; border-radius:50%; background:linear-gradient(#5ee36b,#25a63a); display:grid; place-items:center; margin-left:2px; box-shadow:0 2px 0 #157a28; }
+.pill .plus .ic { width:12px; height:12px; margin:0; filter:brightness(10); }
+.pill.lvl { padding:0 10px 0 2px; gap:8px; flex:0 1 auto; max-width:160px; min-width:92px; height:40px; }
+.xp-ring { position:relative; width:36px; height:36px; flex:0 0 36px; }
+.xp-ring svg { position:absolute; inset:0; width:36px; height:36px; overflow:visible; }
+.xp-ring .xr-bg { stroke:rgba(255,255,255,.18); }
+.xp-ring .xr-fg { stroke:#22d3ee; stroke-linecap:round; filter:drop-shadow(0 0 3px rgba(34,211,238,.7)); transition:stroke-dasharray .5s cubic-bezier(.3,1.4,.5,1); }
+.xp-ring span { position:absolute; inset:0; display:grid; place-items:center; font:15px/1 'Lilita One'; color:#fff; text-shadow:0 1px 2px #000; padding-top:1px; }
+.lvl-meta { flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; }
+.lvl-meta small { font:9px/1 'Lilita One'; letter-spacing:.8px; color:#9eb0d0; }
+.xpbar { height:6px; border-radius:6px; background:rgba(255,255,255,.16); overflow:hidden; min-width:36px; }
+.xpbar i { display:block; height:100%; background:linear-gradient(90deg,#22d3ee,#67e8f9); border-radius:6px; transition:width .6s cubic-bezier(.3,1.4,.5,1); }
+.pill.sm { height:32px; padding:0 8px; }
+.pill.sm b { font-size:13px; }
+.pill.rp { display:none; background:linear-gradient(180deg,rgba(88,40,160,.9),rgba(50,20,110,.92)); }
+.pill.rp.on { display:flex; }
+.pill.rp b { color:#e9d5ff; }
+.hud-crypto { display:none; align-items:center; gap:6px; margin-left:auto; }
+body.crypto-show .hud-crypto { display:flex; }
+.btn-wallet { margin-left:0; height:32px; padding:0 12px; animation:none; }
+.btn-wallet:not(.on) { background:linear-gradient(180deg,#4fe3ff,#0ea5e9); box-shadow:0 3px 0 #0369a1; }
+.chip { height:32px; background:rgba(255,255,255,.12); color:#e8eefc; border:1.5px solid var(--glass-bd); box-shadow:none; backdrop-filter:blur(10px); }
+
+/* hide population on very narrow phones — it's in Profile */
+@media (max-width: 400px) {
+  .pill.pop { display:none; }
+  .pill.lvl { max-width:112px; min-width:86px; }
+  .pill b { font-size:14px; }
+}
+
+/* quests sit under the single-row HUD */
+#quests { top: calc(56px + var(--safe-t)); }
+#side { top: calc(56px + var(--safe-t)); }
+body.guiding #quests { opacity:0; pointer-events:none; }
+
+.q { background:linear-gradient(180deg,rgba(22,32,62,.88),rgba(10,16,36,.92)); color:#fff; border:1.5px solid var(--glass-bd); box-shadow:var(--shadow-hud); backdrop-filter:blur(12px); }
+.q b { color:#fff; } .q small { color:#9eb0d0; }
+.q.ready { background:linear-gradient(180deg,rgba(16,80,40,.9),rgba(10,50,28,.92)); border-color:rgba(80,220,120,.4); }
+.q .ic { width:28px; height:28px; }
+
+.round { width:42px; height:42px; border:2px solid var(--glass-bd); background:linear-gradient(180deg,rgba(32,48,90,.92),rgba(14,24,52,.95)); box-shadow:var(--shadow-hud); backdrop-filter:blur(12px); }
+.round:active { transform:scale(.9); }
+
+/* ---- bottom dock: floating glassy pill, Build sits on it ---- */
+#nav { left:8px; right:76px; bottom: calc(6px + var(--safe-b)); height:auto; padding:5px 6px 6px;
+  background:linear-gradient(180deg,rgba(22,34,68,.92),rgba(10,16,36,.96)); border:1.5px solid var(--glass-bd); border-top:1.5px solid rgba(255,255,255,.18);
+  border-radius:22px; box-shadow:0 8px 28px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.12);
+  backdrop-filter:blur(18px) saturate(1.15); -webkit-backdrop-filter:blur(18px) saturate(1.15);
+  --nav-h: 62px; }
+#nav button { color:#c5d2ee; font:10.5px 'Lilita One'; letter-spacing:.2px; border-radius:16px; gap:0; padding:4px 0 2px; }
+#nav button .ic.e { width:26px; height:26px; }
+#nav button.on { background:rgba(255,255,255,.12); color:#fff; transform:translateY(-2px); box-shadow:inset 0 0 0 1px rgba(255,200,80,.25); }
+#nav .dot { top:4px; width:8px; height:8px; }
+
+#buildBtn { width:58px; height:58px; right:10px; bottom: calc(8px + var(--safe-b)); z-index:13;
+  border:3px solid #fff; font:11px 'Lilita One'; letter-spacing:.3px;
+  background:radial-gradient(circle at 35% 30%,#fff3a0,#ffc400 45%,#ff8a00);
+  box-shadow:0 4px 0 #c26a00, 0 8px 16px rgba(0,0,0,.35); }
+#buildBtn .ic.hammer { width:28px; height:28px; }
+#buildBtn span { margin-top:-2px; line-height:1; }
+#buildBtn:active { transform:scale(.92); }
+
+/* playing / hidden entrance — keep nav transforms consistent */
+body:not(.playing) #nav { transform:translateY(40px); }
+
+/* ---- toasts: just under the HUD, never over the dock or fields centre ---- */
+#toasts { top: calc(var(--safe-t) + 58px); left: 50%; right: auto; transform: translateX(-50%); width: min(420px, calc(100% - 120px));
+  align-items:center; z-index: 40; }
+.toast { font:14px 'Lilita One'; padding:7px 14px; border-radius:16px; border:1.5px solid rgba(255,255,255,.12); backdrop-filter:blur(10px); }
+
+/* ---- sheets: consistent header, depth, desktop as a centred card ---- */
+.sheet-card { background:linear-gradient(180deg,#fffaf3,#f4ead6); border:3px solid rgba(255,255,255,.95);
+  box-shadow:0 -10px 36px rgba(0,0,0,.38), 0 0 0 1px rgba(80,40,10,.08); }
+.sheet-body { padding:18px 16px calc(20px + var(--safe-b)); }
+.sheet-body > h2:first-child { margin-top:2px; padding-right:28px; }
+.close { top:10px; right:10px; width:34px; height:34px; border-width:2px; box-shadow:0 2px 0 #9b1c1c; }
+.tabs { gap:6px; padding-bottom:10px; }
+.tabs button { border-radius:12px; padding:7px 13px; background:rgba(19,40,77,.08); }
+.btn { border-radius:14px; }
+.btn:active:not(:disabled) { transform:translateY(2px) scale(.98); }
+
+/* ---- guide overlay ---- */
+#guide-mask { position:fixed; inset:0; z-index:16; pointer-events:none; display:none; }
+#guide-mask.show { display:block; }
+#guide-mask.over-sheet { z-index:25; }
+#guide-spot { position:absolute; left:0; top:0; width:80px; height:80px; border-radius:50%;
+  box-shadow:0 0 0 4px rgba(255,200,61,.95), 0 0 0 9999px rgba(6,10,24,.58), 0 0 22px 6px rgba(255,200,61,.35);
+  pointer-events:none; will-change:transform,width,height; }
+#guide-spot.off { opacity:0; box-shadow:none; }
+#guide-hand { position:fixed; left:0; top:0; z-index:27; width:56px; height:66px; pointer-events:none; display:none;
+  filter:drop-shadow(0 4px 5px rgba(0,0,0,.45)); will-change:transform; transform-origin:0 0; }
+#guide-hand.show { display:block; animation:handTap .75s ease-in-out infinite; }
+#guide-hand img { width:100%; height:100%; object-fit:contain; transform:rotate(var(--rot, 0deg)); transform-origin:50% 30%; }
+@keyframes handTap { 0%,100% { margin-top:0; } 50% { margin-top:8px; } }
+
+#tutorial { position:fixed; left:10px; right:10px; bottom:calc(var(--nav-h) + 14px + var(--safe-b)); z-index:28;
+  display:none; align-items:flex-end; gap:6px; pointer-events:none; max-width:460px; }
+#tutorial.show { display:flex; }
+.tut-av { width:72px; height:108px; object-fit:contain; object-position:center top; filter:drop-shadow(0 5px 6px rgba(0,0,0,.4)); animation:float 3s ease-in-out infinite; flex:0 0 auto; }
+.tut-b { pointer-events:auto; flex:1; min-width:0;
+  background:linear-gradient(180deg,#182142,#0c1228); color:#eef2ff;
+  border-radius:18px; padding:10px 14px 8px; border:1.5px solid rgba(255,255,255,.14); border-left:3px solid #ff8a2b;
+  box-shadow:0 10px 28px rgba(0,0,0,.42), inset 0 1px 0 rgba(255,255,255,.1);
+  font:14px/1.35 'Baloo 2'; }
+.tut-n { display:block; color:#ffc83d; font:11px 'Lilita One'; letter-spacing:.4px; margin-bottom:3px; }
+.tut-b p { margin:0 0 6px; color:#e8eefc; }
+.tut-b p b { color:#fff; font-family:'Lilita One'; font-weight:400; }
+.tut-acts { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.tut-acts .skip { border:0; background:none; color:#8b9bb8; font:11px 'Baloo 2'; padding:2px 0; cursor:pointer; margin-left:auto; }
+.tut-acts .skip:hover { color:#c5d0e4; }
+.tut-b { background:#141c34; border-color:rgba(255,213,80,.35); } /* override earlier cream card */
+
+/* ---- next-goal chip (after the guide) ---- */
+#goal { position:fixed; left:8px; top:calc(56px + var(--safe-t)); z-index:9; display:none; pointer-events:none; }
+#goal.show { display:block; }
+.goal-chip { pointer-events:auto; display:flex; align-items:center; gap:7px; max-width:168px; padding:6px 10px 6px 6px;
+  border-radius:16px; border:1.5px solid rgba(255,200,80,.45); cursor:pointer;
+  background:linear-gradient(180deg,rgba(40,32,16,.92),rgba(24,18,10,.94)); color:#fff;
+  box-shadow:0 4px 14px rgba(0,0,0,.3), 0 0 0 1px rgba(255,180,40,.15); text-align:left; font:inherit; }
+.goal-chip .ic { width:28px; height:28px; flex:0 0 28px; }
+.goal-chip b { display:block; font:13px/1.1 'Lilita One'; color:#ffe08a; }
+.goal-chip small { display:block; font:10px/1.2 'Baloo 2'; color:#d8c9a0; }
+
+body.cinematic #tutorial, body.cinematic #guide-mask, body.cinematic #guide-hand, body.cinematic #goal { opacity:0; pointer-events:none; }
+body.tg #hud { padding-left:calc(8px + var(--tg-safe-l, 0px)); padding-right:calc(8px + var(--tg-safe-r, 0px)); }
+
+.settings-row { margin-top:4px; }
+
+/* raise the swipe tool above the dimmer so it stays crisp and tappable */
+body.guiding #tool { z-index: 26; }
+body.guiding #placebar { z-index: 30; }
+
+#zmarks { z-index: 6; } #fogc { z-index: 5; }
+#banner { z-index: 32; }
+body.guiding #toasts { top: 42%; }
+
+/* ---- desktop: not a stretched phone ---- */
+@media (min-width: 900px) {
+  #hud { padding:14px 22px 0; }
+  .hud-bar { gap:10px; }
+  .pill { height:40px; } .pill b { font-size:18px; }
+  .pill.lvl { max-width:200px; height:44px; min-width:130px; }
+  .xp-ring, .xp-ring svg { width:40px; height:40px; }
+  .xp-ring span { font-size:16px; }
+  .pill.sm { height:36px; } .pill.sm b { font-size:15px; }
+  .pill.pop { display:flex; }
+  #quests, #side, #goal { top: calc(70px + var(--safe-t)); }
+  #quests { left: 18px; } #side { right: 18px; }
+  .q { width:148px; }
+  #nav { left:50%; right:auto; transform:translateX(-50%); width:540px; bottom:16px; border-radius:26px; padding:6px 8px 8px; }
+  body:not(.playing) #nav { transform:translateX(-50%) translateY(44px); }
+  #nav button { font-size:12px; } #nav button .ic.e { width:28px; height:28px; }
+  #buildBtn { left:calc(50% + 286px); right:auto; bottom:22px; width:64px; height:64px; z-index:13; }
+  #buildBtn .ic.hammer { width:32px; height:32px; } #buildBtn span { font-size:12px; }
+  /* centred card, not a bottom sheet */
+  .sheet { inset:0; align-items:center; justify-content:center; }
+  .sheet-card { border-radius:28px; border:3px solid #fff; max-width:680px; width:min(680px, calc(100% - 48px));
+    max-height:min(84vh, 820px); margin:0; }
+  .sheet.modal .sheet-card { max-width:420px; }
+  .sheet-body { padding:20px 22px 24px; }
+  #tutorial { left:50%; right:auto; width:440px; max-width:440px; transform:translateX(-50%); }
+  #toasts { top: calc(var(--safe-t) + 72px); width: 400px; }
+  .title-card { width:min(86vw, 400px); }
+}
+@media (max-width: 370px) {
+  .pill b { font-size:13px; }
+  .pill.lvl { min-width:78px; }
+  #buildBtn { width:52px; height:52px; right:12px; }
+  #buildBtn .ic.hammer { width:24px; height:24px; }
+}

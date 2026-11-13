@@ -30,6 +30,8 @@ export interface State {
   stats: Record<string, number>; inv: InvItem[]; sold: Record<string, number>;
   txs: Tx[]; credited: Record<string, boolean>; netKey: string;
   tutorial: number; sound: boolean; guild: string | null; guildChest: number; guildDonated: number;
+  /** first-time guide: step id ('plant'..'done'), seen flags, optional replay */
+  guide?: string; guideSeen?: string[]; guideAck?: string[]; guideReplay?: boolean; sawWallet?: boolean;
   refCode: string; refClaimed: Record<string, boolean>; invites: number; season: number;
   deeds: { x: number; y: number; cat: string }[];
   /** highest level whose map zone has been revealed (fog cleared) */
@@ -75,6 +77,11 @@ function migrate(d: any): State {
   if (d.revealed == null) d.revealed = d.level || 1;
   const f = freshState(); d.items = { ...f.items, ...(d.items || {}) };
   if (!d.research) d.research = { done: [], active: null }; if (d.rp == null) d.rp = 0; if (!d.rpAt) d.rpAt = now();
+  if (!d.guide) {
+    const map: Record<number, string> = { 0: 'plant', 1: 'harvest', 2: 'deliver-open', 3: 'done', 10: 'build-lab', 11: 'research-open', 12: 'done', 99: 'done' };
+    d.guide = map[d.tutorial] || (d.tutorial >= 99 ? 'done' : 'plant');
+  }
+  if (!d.guideSeen) d.guideSeen = [];
   return Object.assign(f, d);
 }
 export function save() {
