@@ -2,7 +2,7 @@ import '@fontsource/lilita-one/latin-400.css';
 import '@fontsource/baloo-2/latin-500.css';
 import '@fontsource/baloo-2/latin-700.css';
 import './style.css';
-import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm, WALK_FRAMES, startReveal } from './world';
+import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm, WALK_FRAMES, startReveal, alignSnapshot, placementValid, SPRITE_FIT } from './world';
 import { buildHud, tick, tutRender, updateHud, debugApi } from './game';
 import { guideApi } from './guide';
 import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY, rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } from './state';
@@ -53,5 +53,8 @@ async function boot() {
   if (DEBUG) (window as any).__mcc.atObj = (o: any) => { const c = objCenter(o); return w2s(c.x, c.y); };
   if (DEBUG) (window as any).__mcc.at = (t: string, n = 0) => { const o = S.objects.filter(x => x.t === t)[n]; if (!o) return null; const c = objCenter(o); return w2s(c.x, c.y); };
   if (DEBUG) (window as any).__mcc.guide = guideApi();
+  if (DEBUG) (window as any).__mcc.align = alignSnapshot;
+  if (DEBUG) (window as any).__mcc.placementValid = placementValid;
+  if (DEBUG) (window as any).__mcc.SPRITE_FIT = SPRITE_FIT;
 }
 boot();

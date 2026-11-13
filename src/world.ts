@@ -222,6 +222,54 @@ export function confettiBurst(n = 160) {
 }
 export function focusOn(x: number, y: number, z?: number, d = 0.8) { vel.on = false; W.camTween = { fx: W.cam.x, fy: W.cam.y, fz: W.cam.z, tx: x, ty: y, tz: clampZ(z ?? W.cam.z), t: 0, d }; }
 
+
+/** Per-sprite fit onto the iso tile diamond: `s` is draw-width as a fraction of
+ *  diamond width ((w+h)/2*TW); `ox`/`oy` are world-pixel offsets from the
+ *  footprint centre and the south tip. Tuned so each building's ground pad or
+ *  fence sits on the diamond without overlapping roads or neighbouring plots. */
+export const SPRITE_FIT: Record<string, { s: number; ox?: number; oy?: number }> = {
+  plot: { s: 1.02, oy: 4 },
+  pen: { s: 0.66, ox: 0, oy: 0 },
+  hq: { s: 0.74, oy: -4 },
+  bakery: { s: 0.69, oy: -4 },
+  dairy: { s: 0.77, oy: -2 },
+  habitat: { s: 0.69, ox: 2.3, oy: -4 },
+  mining: { s: 0.71, oy: -4 },
+  juicer: { s: 0.69, ox: 0.8, oy: -4 },
+  warehouse: { s: 0.73, ox: -3.9, oy: 0 },
+  hf_dome: { s: 0.85, oy: 0 },
+  hf_datacenter: { s: 0.85, oy: 0 },
+  hf_rocket: { s: 0.88, oy: 0 },
+  hf_tank: { s: 0.80, oy: 0 },
+  greenhouse: { s: 0.85, oy: 0 },
+  spaceport: { s: 0.88, oy: 0 },
+  t_beacon: { s: 0.70, oy: 0 },
+  t_shrub: { s: 0.75, oy: 0 },
+  t_purple: { s: 0.75, oy: 0 },
+  t_lamp: { s: 0.55, oy: 0 },
+  lab: { s: 0.62, oy: -4 },
+  lab2: { s: 0.68, oy: -4 },
+  techhub: { s: 0.71, ox: 0.1, oy: -2 },
+  rocks: { s: 0.72, oy: 0 },
+  land: { s: 0.90, oy: 0 },
+};
+function spriteName(o: Obj) {
+  const b = BUILDINGS[o.t];
+  if (o.t === 'lab' && (o.tier || 1) >= 2) return 'lab2';
+  return (b && b.sprite) || o.t;
+}
+export function fitOf(o: { t: string; tier?: number } | Obj) {
+  const n = spriteName(o as Obj);
+  return SPRITE_FIT[n] || SPRITE_FIT[(o as Obj).t] || { s: 0.85, ox: 0, oy: 6 };
+}
+/** World-space draw placement for an object's sprite, sitting on its tile diamond. */
+export function spritePose(o: Obj) {
+  const c = objCenter(o); const bottom = iso(o.x + o.w, o.y + o.h).y;
+  const dw = (o.w + o.h) / 2 * TW; const f = fitOf(o);
+  return { cx: c.x + (f.ox || 0), by: bottom + (f.oy ?? 6), width: dw * f.s, c, bottom, dw, f };
+}
+const sprDraw = new Map<number, { cx: number; by: number; w: number }>();
+
 // ---------- drawing ----------
 function diamond(ctx: CanvasRenderingContext2D, i: number, j: number, w = 1, h = 1) {
   const a = iso(i, j), b = iso(i + w, j), c = iso(i + w, j + h), d = iso(i, j + h);
@@ -370,12 +418,13 @@ export const cropProgress = (o: Obj) => Math.min(1, (now() - (o.plantedAt || 0))
 function squash(o: Obj) { const t0 = W.pokes.get(o.id); if (t0 == null) return { sx: 1, sy: 1 }; const t = (performance.now() - t0) / 1000;
   if (t > 0.5) { W.pokes.delete(o.id); return { sx: 1, sy: 1 }; } const k = Math.sin(t * 26) * Math.exp(-t * 9) * 0.16; return { sx: 1 + k, sy: 1 - k }; }
 function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
-  const b = BUILDINGS[o.t]; const c = objCenter(o); const bottom = iso(o.x + o.w, o.y + o.h).y;
-  const dw = (o.w + o.h) / 2 * TW; const sel = W.sel === o;
+  const b = BUILDINGS[o.t]; const pose = spritePose(o); const { c, bottom, dw, cx, by, width } = pose;
+  const sel = W.sel === o;
   const age = o.builtAt ? (now() - o.builtAt) / 1000 : 9; const pop = age < 0.6 ? 0.6 + 0.4 * easeOutBack(age / 0.6) : 1;
   const q = squash(o);
+  sprDraw.set(o.id, { cx, by, w: width * pop });
   if (o.t === 'plot') {
-    drawSprite('plot', c.x, bottom + 6, TW * 1.04 * (1 + (q.sx - 1) * 0.3), { sy: 1 + (q.sy - 1) * 0.3 });
+    let top = drawSprite('plot', cx, by, width * (1 + (q.sx - 1) * 0.3), { sy: 1 + (q.sy - 1) * 0.3 }).top;
     if (onDeed(o.x, o.y)) { diamond(ctx, o.x + 0.1, o.y + 0.1, 0.8, 0.8); ctx.strokeStyle = 'rgba(34,211,238,.5)'; ctx.lineWidth = 2; ctx.stroke(); }
     const st = cropStage(o);
     if (st >= 0) {
@@ -385,30 +434,34 @@ function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
       for (const [a, bb] of pts) {
         const p = iso(o.x + a, o.y + bb); const sway = st === 2 ? Math.sin(W.t * 2.2 + a * 5 + bb * 3) * 0.05 : 0;
         const bounce = st === 2 ? 1 + Math.sin(W.t * 4 + a * 7) * 0.03 : 1;
-        drawSprite(sp, p.x, p.y + 8, TW * ww * q.sx * (st === 0 ? 0.9 + 0.1 * cropProgress(o) / 0.45 : 1), { rot: sway, sy: bounce * q.sy / q.sx });
+        const ct = drawSprite(sp, p.x, p.y + 8, TW * ww * q.sx * (st === 0 ? 0.9 + 0.1 * cropProgress(o) / 0.45 : 1), { rot: sway, sy: bounce * q.sy / q.sx }).top;
+        if (ct < top) top = ct;
       }
       if (st === 2 && Math.random() < 0.04) sparks(c.x + (Math.random() - .5) * 60, c.y - 30, 1, '#fff6a0');
     }
+    objTop.set(o.id, top);
   } else if (o.t === 'pen') {
-    diamond(ctx, o.x + 0.06, o.y + 0.06, o.w - 0.12, o.h - 0.12); ctx.fillStyle = '#6cbf3a'; ctx.fill();
-    diamond(ctx, o.x + 0.2, o.y + 0.2, o.w - 0.4, o.h - 0.4); ctx.fillStyle = '#7fd148'; ctx.fill();
-    objTop.set(o.id, drawSprite('pen', c.x, bottom + 4, dw * 1.0 * pop * q.sx, { sy: q.sy / q.sx }).top);
+    // Grass pad is the exact 2x2 diamond (slight inset so the fence rails sit on the rim).
+    diamond(ctx, o.x + 0.04, o.y + 0.04, o.w - 0.08, o.h - 0.08); ctx.fillStyle = '#6cbf3a'; ctx.fill();
+    diamond(ctx, o.x + 0.12, o.y + 0.12, o.w - 0.24, o.h - 0.24); ctx.fillStyle = '#7fd148'; ctx.fill();
+    objTop.set(o.id, drawSprite('pen', cx, by, width * pop * q.sx, { sy: q.sy / q.sx }).top);
     const fed = o.milkAt && now() < o.milkAt;
     for (let k = 0; k < 3; k++) {
-      const ph = W.t * (fed ? 0.5 : 0.25) + k * 2.1; const gi = o.x + 0.55 + 0.45 * (1 + Math.sin(ph)) * 0.9, gj = o.y + 0.6 + 0.4 * (1 + Math.cos(ph * 0.8 + k)) * 0.9;
-      const p = iso(gi, gj); drawSprite('goat', p.x, p.y + 4, TW * 0.34, { flip: Math.cos(ph) > 0, sy: 1 + Math.sin(W.t * 6 + k) * 0.02 });
+      // Keep goats inside the fitted fence (posts sit on the 2x2 vertices).
+      const ph = W.t * (fed ? 0.5 : 0.25) + k * 2.1;
+      const gi = o.x + 0.7 + 0.3 * (1 + Math.sin(ph)) * 0.85, gj = o.y + 0.7 + 0.3 * (1 + Math.cos(ph * 0.8 + k)) * 0.85;
+      const p = iso(gi, gj); drawSprite('goat', p.x, p.y + 4, TW * 0.28, { flip: Math.cos(ph) > 0, sy: 1 + Math.sin(W.t * 6 + k) * 0.02 });
     }
   } else if (o.t !== 'rocks') {
-    const scale = b.scale || 1; const width = o.w === 1 && o.h === 1 ? TW * 0.82 * scale : dw * 1.02 * scale;
     let glow = 0;
     if (o.t === 'mining' || o.t === 'datacenter' || o.t === 'techhub' || (o.t === 'lab' && (o.tier || 1) >= 3) || (o.t === 'lab' && S.research.active)) glow = 0.5 + 0.5 * Math.sin(W.t * 3 + o.id);
     if (glow) { ctx.save(); const g = ctx.createRadialGradient(c.x, c.y - 40, 10, c.x, c.y - 40, dw * 0.7); g.addColorStop(0, `rgba(34,211,238,${0.25 * glow})`); g.addColorStop(1, 'rgba(34,211,238,0)'); ctx.fillStyle = g; ctx.fillRect(c.x - dw, c.y - dw, dw * 2, dw * 2); ctx.restore(); }
     const working = o.queue && o.queue.some(q => q.endAt > now());
-    const spr = o.t === 'lab' && (o.tier || 1) >= 2 ? 'lab2' : b.sprite;
-    objTop.set(o.id, drawSprite(spr, c.x, bottom + 6, width * pop * q.sx, { sy: (working ? 1 + Math.sin(W.t * 8) * 0.012 : 1) * q.sy / q.sx }).top);
+    const spr = spriteName(o);
+    objTop.set(o.id, drawSprite(spr, cx, by, width * pop * q.sx, { sy: (working ? 1 + Math.sin(W.t * 8) * 0.012 : 1) * q.sy / q.sx }).top);
     if (working && Math.random() < 0.08) smoke(c.x + 20, c.y - dw * 0.45);
   } else {
-    drawSprite('rocks', c.x, bottom + 4, TW * 0.78);
+    objTop.set(o.id, drawSprite('rocks', cx, by, width).top);
   }
   if (sel) { diamond(ctx, o.x, o.y, o.w, o.h); ctx.strokeStyle = `rgba(255,255,255,${0.6 + 0.4 * Math.sin(W.t * 6)})`; ctx.lineWidth = 4; ctx.stroke(); }
 }
@@ -424,7 +477,7 @@ function drawBubbles(ctx: CanvasRenderingContext2D) {
     let icon = '', label = '', prog = -1; const top = objTop.get(o.id) ?? c.y - (o.w + o.h) / 2 * TH * 1.6;
     if (o.t === 'plot') {
       if (!o.crop || !o.plantedAt) continue; const p = cropProgress(o);
-      if (p >= 1) bubble(ctx, o, c.x, c.y - 30, o.crop, '', 0.78); else if (W.sel === o) progressBar(ctx, c.x, c.y - 40, p);
+      if (p >= 1) bubble(ctx, o, c.x, top, o.crop, '', 0.78); else if (W.sel === o) progressBar(ctx, c.x, top - 8 / W.cam.z, p);
       continue;
     }
     if (o.t === 'pen') {
@@ -499,12 +552,39 @@ function drawPlacement(ctx: CanvasRenderingContext2D) {
   for (let i = 0; i < P.w; i++) for (let j = 0; j < P.h; j++) { diamond(ctx, P.i + i, P.j + j); ctx.fillStyle = ok ? 'rgba(52,211,153,.45)' : 'rgba(239,68,68,.45)'; ctx.fill(); }
   diamond(ctx, P.i, P.j, P.w, P.h); ctx.strokeStyle = ok ? '#a7f3d0' : '#fecaca'; ctx.lineWidth = 4; ctx.stroke();
   if (!P.deed) { const fake = { id: -1, t: P.t, x: P.i, y: P.j, w: P.w, h: P.h } as Obj; ctx.save(); ctx.globalAlpha = 0.8; drawObj(ctx, fake); ctx.restore(); }
-  else { const c = iso(P.i + 1, P.j + 1); drawSprite('land', c.x, c.y + TH, TW * 1.6, { alpha: 0.75 }); }
+  else { const fake = { id: -2, t: 'land', x: P.i, y: P.j, w: 2, h: 2 } as Obj; const pose = spritePose(fake); drawSprite('land', pose.cx, pose.by, pose.width, { alpha: 0.75 }); }
 }
+
+/** Last-frame alignment data for tests: bubble screen-x vs footprint centre, sprite pose vs diamond. */
+export function alignSnapshot() {
+  return S.objects.map(o => {
+    const c = objCenter(o); const foot = w2s(c.x, c.y);
+    const bub = W.bubbles.find(b => b.o.id === o.id);
+    const dia = [iso(o.x, o.y), iso(o.x + o.w, o.y), iso(o.x + o.w, o.y + o.h), iso(o.x, o.y + o.h)].map(p => w2s(p.x, p.y));
+    const sd = sprDraw.get(o.id); const f = fitOf(o);
+    const spr = sd ? { cx: w2s(sd.cx, sd.by).x, by: w2s(sd.cx, sd.by).y, w: sd.w * W.cam.z, s: f.s, ox: f.ox || 0, oy: f.oy ?? 6 } : null;
+    // East/west tips of the diamond in screen space (left = min x, right = max x).
+    const left = Math.min(...dia.map(p => p.x)), right = Math.max(...dia.map(p => p.x));
+    const sprL = spr ? spr.cx - spr.w / 2 : null, sprR = spr ? spr.cx + spr.w / 2 : null;
+    return {
+      t: o.t, id: o.id, w: o.w, h: o.h,
+      footX: foot.x, footY: foot.y,
+      bubX: bub ? bub.x : null, bubY: bub ? bub.y : null,
+      dia, left, right, spr, sprL, sprR, fit: f,
+    };
+  });
+}
+
+/** True only when every tile of the w×h footprint is on the map, is not a road,
+ *  is not already occupied by another building/plot, and is owned (or, for a
+ *  land deed, is revealed, unlocked and not already claimed). Sprites are fitted
+ *  to this same footprint so they cannot visually overlap a rejected tile. */
 export function placementValid(t: string, i: number, j: number, w: number, h: number, deed = false) {
   for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) {
-    const x = i + a, y = j + b; if (!inMap(x, y)) return false;
-    if (isRoad(x, y) || objAt(x, y)) return false;
+    const x = i + a, y = j + b;
+    if (!inMap(x, y)) return false;
+    if (isRoad(x, y)) return false;
+    if (objAt(x, y)) return false;
     if (deed) { if (!regionUnlocked(regionOf(x, y)) || !isRevealed(x, y) || onDeed(x, y)) return false; }
     else if (!isOwned(x, y)) return false;
   }
