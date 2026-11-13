@@ -13,6 +13,7 @@
 import { BrowserProvider, Contract, JsonRpcProvider, getAddress, id as keccakId, isAddress, parseUnits, formatUnits, zeroPadValue } from 'ethers';
 import { NETWORKS, NetCfg, TREASURY_ADDRESS, VERIFIER_URL, netByChain, netByKey } from './config';
 import { S, save, emit, addCoins, Tx, now } from './state';
+import { serverVerifyTopup, markGrantApplied } from './sync'; // [cloud] server-side verification + crediting
 
 const ERC20 = ['function balanceOf(address) view returns (uint256)', 'function transfer(address,uint256) returns (bool)', 'function decimals() view returns (uint8)'];
 const TRANSFER_TOPIC = keccakId('Transfer(address,address,uint256)');
@@ -115,6 +116,18 @@ async function poll(tx: Tx) {
   const n = netByKey(tx.net!); const rpc = reader(n);
   const tick = async () => {
     try {
+      // [cloud] Backend available: the SERVER reads the chain and credits (source of truth). Local check below = offline fallback.
+      const sv = await serverVerifyTopup('evm', { chainId: n.chainId, txHash: tx.hash, usdt: tx.usdt }, WAL.eth && WAL.address ? { eth: WAL.eth, address: WAL.address } : undefined);
+      if (sv) {
+        if (sv.pending) { tx.status = 'confirming'; tx.note = sv.review ? 'Waiting for manual review: ' + (sv.error || '') : 'Server verifying on-chain… ' + (sv.error || ''); save(); emit('txs'); setTimeout(tick, sv.review ? 30000 : 6000); return; }
+        if (!sv.ok) { tx.status = 'failed'; tx.note = 'Server rejected: ' + (sv.error || 'unknown'); done(); return; }
+        if (sv.grantId && !markGrantApplied(sv.grantId)) S.credited[tx.hash!.toLowerCase()] = true; // already credited via cloud sync
+        if (!S.credited[tx.hash!.toLowerCase()]) {
+          S.credited[tx.hash!.toLowerCase()] = true; addCoins(tx.coins!, `USDT top-up verified (${n.name})`);
+          emit('toast', `Payment verified on ${n.name}! +${tx.coins!.toLocaleString()} coins`, 'usdt'); emit('coinburst', tx.coins);
+        }
+        tx.status = 'success'; tx.note = 'Verified by server'; done(); refreshBalance(); return;
+      }
       const r = await rpc.getTransactionReceipt(tx.hash!);
       if (!r) { setTimeout(tick, 4000); return; }
       if (r.status !== 1) { tx.status = 'failed'; tx.note = 'Transaction reverted on-chain'; done(); return; }

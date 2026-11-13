@@ -1,5 +1,5 @@
 // Isometric canvas world renderer + input. Pure Canvas2D, no engine.
-import { A, BUILDINGS, CROPS, MAP_MIN, MAP_MAX, inMap, REGIONS, regionOf, ZONES, zoneOf } from './data';
+import { A, BUILDINGS, CROPS, ItemKey, MAP_MIN, MAP_MAX, inMap, REGIONS, regionOf, ZONES, zoneOf } from './data';
 import { isRevealed, S, Obj, isOwned, isRoad, regionUnlocked, onDeed, now, emit, population, count, miningRate, TIME_SCALE } from './state';
 
 export const TW = 128, TH = 64;
@@ -75,7 +75,7 @@ const roadAt = (i: number, j: number) => inMap(i, j) ? isRoad(i, j) : (i === 9 |
 // big ground craters (drawn flat, in scale: several tiles across)
 const craters: { i: number; j: number; r: number }[] = [];
 for (let k = 0; k < 90; k++) { const i = G0 + rnd() * (G1 - G0), j = G0 + rnd() * (G1 - G0), r = 70 + rnd() * 190; if (i > 0 && i < 18 && j > 0 && j < 18 && r > 120) continue; craters.push({ i, j, r }); }
-interface Deco { i: number; j: number; sp: string; w: number; flip: boolean; big: boolean }
+interface Deco { i: number; j: number; sp: string; w: number; flip: boolean; big: boolean; px: number; py: number }
 // [sprite, width in tiles, weight] — big landforms are several tiles wide; small props stay rare
 const DECO_SETS: [string, number, number][][] = [
   [['t_boulders', 1.2, 4], ['t_crater', 3.2, 2], ['t_dune', 2.6, 3], ['t_cliff', 2.2, 1.5], ['t_mesa', 3.6, 1.2], ['t_crystal', 1.0, 0.8], ['t_probe', 1.5, 0.25]],
@@ -97,7 +97,7 @@ for (let i = G0; i < G1; i++) for (let j = G0; j < G1; j++) {
   const R = Math.ceil(big ? w * 0.9 : 1); let clash = false;
   for (let a = -R; a <= R && !clash; a++) for (let b = -R; b <= R; b++) if (taken.has((i + a + 500) * 2000 + (j + b + 500))) { clash = true; break; }
   if (clash) continue; taken.add((i + 500) * 2000 + (j + 500));
-  decos.push({ i, j, sp: pick[0], w, flip: hash2(i + 9, j + 13) < 0.5, big });
+  decos.push({ i, j, sp: pick[0], w, flip: hash2(i + 9, j + 13) < 0.5, big, px: (i - j) * TW / 2, py: (i + j + 1) * TH / 2 });
 }
 const devils = [0, 1, 2].map(k => ({ i: MAP_MIN + 6 + k * 11, j: MAP_MIN + 4 + k * 9, a: rnd() * 6, s: 0.25 + rnd() * 0.2 }));
 const storm = { next: 45 + rnd() * 40, t: -1, dur: 16, k: 0 };
@@ -110,7 +110,13 @@ export function s2tile(sx: number, sy: number) {
   return { i: Math.floor((a + b) / 2), j: Math.floor((b - a) / 2) };
 }
 export function objCenter(o: Obj) { return iso(o.x + o.w / 2, o.y + o.h / 2); }
-export function objAt(i: number, j: number) { return S.objects.find(o => i >= o.x && i < o.x + o.w && j >= o.y && j < o.y + o.h); }
+/** tile -> object lookup through an occupancy grid, rebuilt at most once per frame (or when objects are added/removed) */
+const occ = new Map<number, Obj>(); let occSrc: Obj[] | null = null, occLen = -1, occFrame = -1, frameNo = 0;
+export function objAt(i: number, j: number): Obj | undefined {
+  if (occSrc !== S.objects || occLen !== S.objects.length || occFrame !== frameNo) { occ.clear(); occSrc = S.objects; occLen = S.objects.length; occFrame = frameNo;
+    for (const o of S.objects) for (let a = 0; a < o.w; a++) for (let b = 0; b < o.h; b++) occ.set((o.x + a + 100) * 1000 + o.y + b + 100, o); }
+  return occ.get((Math.floor(i) + 100) * 1000 + Math.floor(j) + 100);
+}
 
 export function initWorld(canvas: HTMLCanvasElement) {
   W.canvas = canvas; W.ctx = canvas.getContext('2d')!;
@@ -229,7 +235,9 @@ function shade(hex: string, f: number) {
 export function drawSprite(n: string, cx: number, by: number, width: number, opts: { alpha?: number; flip?: boolean; sy?: number; rot?: number } = {}) {
   const im = imgs[n]; if (!im || !im.complete || !im.naturalWidth) return { top: by - width };
   const h = width * im.naturalHeight / im.naturalWidth * (opts.sy ?? 1);
-  const ctx = W.ctx; ctx.save(); if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
+  const ctx = W.ctx;
+  if (opts.alpha == null && !opts.rot && !opts.flip) { ctx.drawImage(im, cx - width / 2, by - h, width, h); return { top: by - h }; } // fast path: no save/restore
+  ctx.save(); if (opts.alpha != null) ctx.globalAlpha = opts.alpha;
   ctx.translate(cx, by); if (opts.rot) ctx.rotate(opts.rot); if (opts.flip) ctx.scale(-1, 1);
   ctx.drawImage(im, -width / 2, -h, width, h); ctx.restore();
   return { top: by - h };
@@ -255,13 +263,20 @@ function grainPattern(ctx: CanvasRenderingContext2D) {
   grain = ctx.createPattern(c, 'repeat'); return grain;
 }
 const mixc = (c: number[], h: number[], k: number, f: number) => `rgb(${Math.round((c[0] + (h[0] - c[0]) * k) * f)},${Math.round((c[1] + (h[1] - c[1]) * k) * f)},${Math.round((c[2] + (h[2] - c[2]) * k) * f)})`;
+/** per-tile ground colour strings, cached (only the locked-region tint depends on the level) */
+const FW = G1 - G0 + 1; let tileCols: (string | undefined)[] = [], colLevel = -1;
+function tileColor(i: number, j: number, canyon: boolean) {
+  if (colLevel !== S.level) { tileCols = new Array(FW * FW); colLevel = S.level; }
+  const k = (i - G0) * FW + (j - G0); let c = tileCols[k]; if (c) return c;
+  const tn = toneAt(i, j), nz = hash2(i, j), fog = fogAt(i, j), lk = lockAt(i, j);
+  let f = 0.87 + tn * 0.17 + nz * 0.02; if (canyon) f *= 0.68; f *= 1 - 0.3 * lk;
+  c = mixc(baseCol(i, j), HAZE, fog, f); tileCols[k] = c; return c;
+}
 function drawGround(ctx: CanvasRenderingContext2D) {
   const V = visibleTiles(); const e = 1.2 / W.cam.z; // slight overdraw hides anti-aliasing seams (no grid lines)
   for (let i = V.i0; i < V.i1; i++) for (let j = V.j0; j < V.j1; j++) {
     const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue;
-    const tn = toneAt(i, j), nz = hash2(i, j), fog = fogAt(i, j), lk = lockAt(i, j), canyon = isCanyon(i, j);
-    let f = 0.87 + tn * 0.17 + nz * 0.02; if (canyon) f *= 0.68; f *= 1 - 0.3 * lk;
-    ctx.fillStyle = mixc(baseCol(i, j), HAZE, fog, f);
+    const canyon = isCanyon(i, j); ctx.fillStyle = tileColor(i, j, canyon);
     const a = iso(i, j), b = iso(i + 1, j), cc = iso(i + 1, j + 1), d = iso(i, j + 1);
     ctx.beginPath(); ctx.moveTo(a.x, a.y - e); ctx.lineTo(b.x + e, b.y); ctx.lineTo(cc.x, cc.y + e); ctx.lineTo(d.x - e, d.y); ctx.closePath(); ctx.fill();
     if (canyon && !isCanyon(i + 1, j)) { const p = iso(i + 1, j), q = iso(i + 1, j + 1); ctx.fillStyle = 'rgba(70,20,10,.35)'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x - 22, q.y - 14); ctx.lineTo(p.x - 22, p.y - 14); ctx.fill(); }
@@ -277,8 +292,9 @@ function drawGround(ctx: CanvasRenderingContext2D) {
   for (const c of craters) {
     const fi = Math.floor(c.i), fj = Math.floor(c.j); if (isOwned(fi, fj) || roadAt(fi, fj) || regionOf(fi, fj) === 3) continue;
     const p = iso(c.i, c.j); if (p.x + c.r * 1.7 < view.x0 || p.x - c.r * 1.7 > view.x1 || p.y + c.r < view.y0 || p.y - c.r > view.y1) continue;
-    const g = ctx.createRadialGradient(p.x, p.y - c.r * 0.1, c.r * 0.2, p.x, p.y, c.r * 1.6); g.addColorStop(0, 'rgba(80,22,8,.28)'); g.addColorStop(0.75, 'rgba(80,22,8,.12)'); g.addColorStop(1, 'rgba(80,22,8,0)');
-    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(1, 0.5); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, c.r * 1.6, 0, 7); ctx.fill();
+    // gradient built once per crater in its local space (was rebuilt every frame)
+    const cc = c as typeof c & { g?: CanvasGradient }; if (!cc.g) { const g = ctx.createRadialGradient(0, -c.r * 0.2, c.r * 0.2, 0, 0, c.r * 1.6); g.addColorStop(0, 'rgba(80,22,8,.22)'); g.addColorStop(0.75, 'rgba(80,22,8,.1)'); g.addColorStop(1, 'rgba(80,22,8,0)'); cc.g = g; }
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(1, 0.5); ctx.fillStyle = cc.g; ctx.beginPath(); ctx.arc(0, 0, c.r * 1.6, 0, 7); ctx.fill();
     ctx.strokeStyle = 'rgba(255,190,150,.22)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 4, c.r * 1.3, 0.25, 2.9); ctx.stroke();
     ctx.strokeStyle = 'rgba(60,15,5,.18)'; ctx.beginPath(); ctx.arc(0, -4, c.r * 1.3, 3.4, 6.0); ctx.stroke(); ctx.restore();
   }
@@ -364,7 +380,7 @@ function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
     const st = cropStage(o);
     if (st >= 0) {
       const cd = CROPS[o.crop!]; const sp = st === 0 ? 'sprout' : st === 1 ? cd.grow : o.crop!;
-      const ww = st === 0 ? 0.2 : st === 1 ? 0.3 : 0.36;
+      const ww = st === 0 ? 0.18 : st === 1 ? 0.26 : 0.3;
       const pts = [[0.3, 0.3], [0.72, 0.3], [0.3, 0.72], [0.72, 0.72]];
       for (const [a, bb] of pts) {
         const p = iso(o.x + a, o.y + bb); const sway = st === 2 ? Math.sin(W.t * 2.2 + a * 5 + bb * 3) * 0.05 : 0;
@@ -376,7 +392,7 @@ function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
   } else if (o.t === 'pen') {
     diamond(ctx, o.x + 0.06, o.y + 0.06, o.w - 0.12, o.h - 0.12); ctx.fillStyle = '#6cbf3a'; ctx.fill();
     diamond(ctx, o.x + 0.2, o.y + 0.2, o.w - 0.4, o.h - 0.4); ctx.fillStyle = '#7fd148'; ctx.fill();
-    drawSprite('pen', c.x, bottom + 4, dw * 1.0 * pop * q.sx, { sy: q.sy / q.sx });
+    objTop.set(o.id, drawSprite('pen', c.x, bottom + 4, dw * 1.0 * pop * q.sx, { sy: q.sy / q.sx }).top);
     const fed = o.milkAt && now() < o.milkAt;
     for (let k = 0; k < 3; k++) {
       const ph = W.t * (fed ? 0.5 : 0.25) + k * 2.1; const gi = o.x + 0.55 + 0.45 * (1 + Math.sin(ph)) * 0.9, gj = o.y + 0.6 + 0.4 * (1 + Math.cos(ph * 0.8 + k)) * 0.9;
@@ -385,10 +401,11 @@ function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
   } else if (o.t !== 'rocks') {
     const scale = b.scale || 1; const width = o.w === 1 && o.h === 1 ? TW * 0.82 * scale : dw * 1.02 * scale;
     let glow = 0;
-    if (o.t === 'mining' || o.t === 'datacenter') glow = 0.5 + 0.5 * Math.sin(W.t * 3 + o.id);
+    if (o.t === 'mining' || o.t === 'datacenter' || o.t === 'techhub' || (o.t === 'lab' && (o.tier || 1) >= 3) || (o.t === 'lab' && S.research.active)) glow = 0.5 + 0.5 * Math.sin(W.t * 3 + o.id);
     if (glow) { ctx.save(); const g = ctx.createRadialGradient(c.x, c.y - 40, 10, c.x, c.y - 40, dw * 0.7); g.addColorStop(0, `rgba(34,211,238,${0.25 * glow})`); g.addColorStop(1, 'rgba(34,211,238,0)'); ctx.fillStyle = g; ctx.fillRect(c.x - dw, c.y - dw, dw * 2, dw * 2); ctx.restore(); }
     const working = o.queue && o.queue.some(q => q.endAt > now());
-    drawSprite(b.sprite, c.x, bottom + 6, width * pop * q.sx, { sy: (working ? 1 + Math.sin(W.t * 8) * 0.012 : 1) * q.sy / q.sx });
+    const spr = o.t === 'lab' && (o.tier || 1) >= 2 ? 'lab2' : b.sprite;
+    objTop.set(o.id, drawSprite(spr, c.x, bottom + 6, width * pop * q.sx, { sy: (working ? 1 + Math.sin(W.t * 8) * 0.012 : 1) * q.sy / q.sx }).top);
     if (working && Math.random() < 0.08) smoke(c.x + 20, c.y - dw * 0.45);
   } else {
     drawSprite('rocks', c.x, bottom + 4, TW * 0.78);
@@ -396,18 +413,22 @@ function drawObj(ctx: CanvasRenderingContext2D, o: Obj) {
   if (sel) { diamond(ctx, o.x, o.y, o.w, o.h); ctx.strokeStyle = `rgba(255,255,255,${0.6 + 0.4 * Math.sin(W.t * 6)})`; ctx.lineWidth = 4; ctx.stroke(); }
 }
 
+/** sprite top (world y) of each building as last drawn, so ready badges sit just above the roof */
+const objTop = new Map<number, number>();
+export const bubbleIcon: { lab?: (o: Obj) => { icon: string; label: string } | number | null } = {};
 function drawBubbles(ctx: CanvasRenderingContext2D) {
   W.bubbles = [];
-  const t = now();
+  const t = now(); const deliverable = S.orders.some(o => o.readyAt <= t && Object.entries(o.req).every(([k, v]) => (S.items[k as ItemKey] || 0) >= (v || 0)));
   for (const o of S.objects) {
-    let icon = '', label = '', prog = -1; const c = objCenter(o); const topY = c.y - (o.w + o.h) / 2 * TH * 1.9;
-    if (o.t === 'plot' && o.crop && o.plantedAt) {
-      const p = cropProgress(o); if (p >= 1) icon = o.crop; else if (W.sel === o) prog = p;
-      if (icon) { const p2 = iso(o.x + 0.5, o.y + 0.5); bubble(ctx, o, p2.x, p2.y - 78, icon, '', 26); continue; }
-      if (prog >= 0) progressBar(ctx, c.x, c.y - 70, prog, ''); continue;
+    const c = objCenter(o); if (!visible(c.x, c.y)) continue;
+    let icon = '', label = '', prog = -1; const top = objTop.get(o.id) ?? c.y - (o.w + o.h) / 2 * TH * 1.6;
+    if (o.t === 'plot') {
+      if (!o.crop || !o.plantedAt) continue; const p = cropProgress(o);
+      if (p >= 1) bubble(ctx, o, c.x, c.y - 30, o.crop, '', 0.78); else if (W.sel === o) progressBar(ctx, c.x, c.y - 40, p);
+      continue;
     }
     if (o.t === 'pen') {
-      if (!o.milkAt) icon = 'corn';
+      if (!o.milkAt) { icon = 'corn'; label = ''; }
       else if (t >= o.milkAt) icon = 'milk';
       else prog = 1 - (o.milkAt - t) / (o.milkAt - (o.fedAt || t));
     }
@@ -420,23 +441,28 @@ function drawBubbles(ctx: CanvasRenderingContext2D) {
       const amt = Math.min(20, (t - (o.lastCollect || t)) * miningRate() * TIME_SCALE);
       if (amt >= 1) { icon = 'token'; label = '+' + Math.floor(amt); } else prog = amt;
     }
-    if (icon) bubble(ctx, o, c.x, topY, icon, label, 34);
-    else if (prog >= 0) progressBar(ctx, c.x, topY + 20, prog, '');
+    if (o.t === 'hq' && deliverable) icon = 'hf_drone';
+    if (bubbleIcon.lab && (o.t === 'lab')) { const r = bubbleIcon.lab(o); if (typeof r === 'number') prog = r; else if (r) { icon = r.icon; label = r.label; } }
+    if (icon) bubble(ctx, o, c.x, top, icon, label, o.t === 'pen' && icon === 'corn' ? 0.85 : 1);
+    else if (prog >= 0) progressBar(ctx, c.x, top - 8 / W.cam.z, prog);
   }
 }
-/** "ready" hint: just the 3D icon floating and bobbing above the object with a soft drop shadow (no card). */
-function bubble(ctx: CanvasRenderingContext2D, o: Obj, x: number, y: number, icon: string, label: string, r: number) {
-  const bob = Math.sin(W.t * 3.2 + o.id), by = y + bob * 6;
-  ctx.fillStyle = `rgba(40,10,0,${0.16 - bob * 0.04})`; ctx.beginPath(); ctx.ellipse(x, y + r * 1.25, r * (0.75 - bob * 0.06), r * 0.22, 0, 0, 7); ctx.fill();
-  ctx.save(); ctx.shadowColor = 'rgba(30,10,0,.45)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 5;
-  drawSprite(icon, x, by + r * 0.85, r * 1.9, { sy: 1 + bob * 0.03 }); ctx.restore();
-  if (label) { ctx.font = '20px "Lilita One"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; const tw = ctx.measureText(label).width + 14; const lx = x + r * 0.8, ly = by - r * 0.55;
-    ctx.fillStyle = 'rgba(16,22,44,.85)'; roundRect(ctx, lx - tw / 2, ly - 12, tw, 24, 12); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(label, lx, ly + 1); }
-  const s = w2s(x, by); W.bubbles.push({ o, x: s.x, y: s.y, r: (r + 10) * W.cam.z });
+/** on-screen size (px) of ready badges: ~31px at the phone default zoom, ~36px max, scales gently with zoom */
+const badgePx = () => Math.min(36, Math.max(24, 44 * Math.sqrt(W.cam.z)));
+/** "ready" badge: small soft circle with the 3D item icon, gentle bob, sitting just above the building (consistent everywhere). */
+function bubble(ctx: CanvasRenderingContext2D, o: Obj, x: number, top: number, icon: string, label: string, k = 1) {
+  const z = W.cam.z, px = badgePx() * k, R = px / z / 2; const bob = Math.sin(W.t * 3 + o.id) * 2.5 / z; const y = top - R - 4 / z + bob;
+  ctx.fillStyle = 'rgba(60,20,5,.22)'; ctx.beginPath(); ctx.arc(x, y + 2.5 / z, R * 1.04, 0, 7); ctx.fill();
+  ctx.fillStyle = 'rgba(255,249,238,.94)'; ctx.beginPath(); ctx.arc(x, y, R, 0, 7); ctx.fill();
+  ctx.strokeStyle = 'rgba(214,150,90,.55)'; ctx.lineWidth = 1.5 / z; ctx.stroke();
+  const im = imgs[icon]; if (im && im.naturalWidth) { const box = R * 1.5, sc = box / Math.max(im.naturalWidth, im.naturalHeight), w = im.naturalWidth * sc, h = im.naturalHeight * sc; ctx.drawImage(im, x - w / 2, y - h / 2, w, h); }
+  if (label) { const f = 11 / z; ctx.font = `${f}px "Lilita One"`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; const tw = ctx.measureText(label).width + 8 / z; const lx = x + R * 0.85, ly = y - R * 0.75;
+    ctx.fillStyle = 'rgba(16,22,44,.9)'; roundRect(ctx, lx - tw / 2, ly - 7.5 / z, tw, 15 / z, 7.5 / z); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(label, lx, ly + 0.5 / z); }
+  const s = w2s(x, y); W.bubbles.push({ o, x: s.x, y: s.y, r: Math.max(22, px * 0.75) });
 }
-function progressBar(ctx: CanvasRenderingContext2D, x: number, y: number, p: number, _l: string) {
-  const w = 76, h = 14; ctx.fillStyle = 'rgba(10,20,40,.75)'; roundRect(ctx, x - w / 2, y, w, h, 7); ctx.fill();
-  ctx.fillStyle = '#34d399'; roundRect(ctx, x - w / 2 + 2, y + 2, Math.max(8, (w - 4) * p), h - 4, 5); ctx.fill();
+function progressBar(ctx: CanvasRenderingContext2D, x: number, y: number, p: number) {
+  const z = W.cam.z, w = 46 / z, h = 8 / z; ctx.fillStyle = 'rgba(10,20,40,.72)'; roundRect(ctx, x - w / 2, y - h, w, h, h / 2); ctx.fill();
+  ctx.fillStyle = '#34d399'; roundRect(ctx, x - w / 2 + 1.5 / z, y - h + 1.5 / z, Math.max(h - 3 / z, (w - 3 / z) * Math.max(0, Math.min(1, p))), h - 3 / z, (h - 3 / z) / 2); ctx.fill();
 }
 
 function drawAgent(a: Agent) {
@@ -502,7 +528,7 @@ const easeInOut = (x: number) => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x +
 
 let last = performance.now();
 export function frame() {
-  const tnow = performance.now(); const dt = Math.min(0.05, (tnow - last) / 1000); last = tnow; W.t += dt;
+  frameNo++; const tnow = performance.now(); const dt = Math.min(0.05, (tnow - last) / 1000); last = tnow; W.t += dt;
   const ctx = W.ctx;
   if (W.camTween) { const T = W.camTween; T.t += dt; const k = easeInOut(Math.min(1, T.t / T.d)); W.cam.x = T.fx + (T.tx - T.fx) * k; W.cam.y = T.fy + (T.ty - T.fy) * k; W.cam.z = T.fz + (T.tz - T.fz) * k; if (T.t >= T.d) W.camTween = null; }
   stepAgents(dt);
@@ -516,7 +542,7 @@ export function frame() {
   const list: { d: number; f: () => void }[] = [];
   for (const o of S.objects) { const c = objCenter(o); if (!visible(c.x, c.y)) continue; list.push({ d: o.x + o.w - 1 + o.y + o.h - 1 + 0.5, f: () => drawObj(ctx, o) }); }
   for (const a of W.agents) { const p = iso(a.x, a.y); if (!visible(p.x, p.y)) continue; list.push({ d: a.x + a.y - 0.4, f: () => drawAgent(a) }); }
-  for (const d of decos) { const p = iso(d.i + 0.5, d.j + 0.5); if (!visible(p.x, p.y) || decoHidden(d) || deepFog(d.i, d.j)) continue; const flat = d.sp.startsWith('t_crater') || d.sp === 't_dune'; list.push({ d: flat ? -999 : d.i + d.j + 0.55, f: () => drawDeco(d) }); }
+  for (const d of decos) { if (!visible(d.px, d.py) || decoHidden(d) || deepFog(d.i, d.j)) continue; const flat = d.sp.startsWith('t_crater') || d.sp === 't_dune'; list.push({ d: flat ? -999 : d.i + d.j + 0.55, f: () => drawDeco(d) }); }
   for (const [r, i, j] of SIGNS) { if (regionUnlocked(r) || !isRevealed(i, j)) continue; const p = iso(i + 0.5, j + 0.5); if (!visible(p.x, p.y) || objAt(i, j)) continue; list.push({ d: i + j + 0.5, f: () => drawSign(r, i, j) }); }
   for (const v of devils) { v.a += dt * v.s; v.i += Math.cos(v.a) * dt * 0.6 * (1 + storm.k * 3); v.j += Math.sin(v.a * 0.7) * dt * 0.6 * (1 + storm.k * 3);
     if (!inMap(v.i, v.j)) { v.i = 9 + (rnd() - 0.5) * 30; v.j = 9 + (rnd() - 0.5) * 30; }
@@ -524,7 +550,7 @@ export function frame() {
     list.push({ d: v.i + v.j, f: () => drawSprite('t_devil', p.x + Math.sin(W.t * 7 + v.a) * 4, p.y + 6, TW * 0.9, { alpha: 0.75, sy: 1 + Math.sin(W.t * 5) * 0.04 }) }); }
   const lm = drawLandmark(); if (lm) list.push(lm);
   list.sort((a, b) => a.d - b.d).forEach(e => e.f());
-  drawFog(ctx); drawSilhouettes(ctx);
+  drawFog(ctx);
   drawPlacement(ctx);
   drawZoneMarkers(ctx);
   drawBubbles(ctx);
@@ -588,10 +614,11 @@ function fogTexture(ctx: CanvasRenderingContext2D) {
 /** Fog: low-res offscreen pass (mask in tile space -> iso transform -> animated dust texture), then upscaled softly. */
 function drawFog(ctx: CanvasRenderingContext2D) {
   buildFogMask(); const q = W.vw * W.vh > 1.2e6 ? 6 : 4; const w = Math.ceil(W.vw / q), h = Math.ceil(W.vh / q);
-  if (!fogLow) fogLow = document.createElement('canvas');
+  if (!fogLow) { fogLow = document.createElement('canvas'); fogLow.id = 'fogc'; document.getElementById('world')!.after(fogLow); }
+  const show = document.body.classList.contains('playing') || document.body.classList.contains('cinematic'); fogLow.style.display = show ? '' : 'none';
   // the dust drifts slowly: when the camera is still, refresh the low-res fog every other frame
   const key = `${W.cam.x.toFixed(1)},${W.cam.y.toFixed(1)},${W.cam.z.toFixed(4)},${w},${h},${S.revealed},${reveal.zone}`;
-  fogFrame++; if (key === fogLowKey && fogFrame % 2) { blitFog(ctx, w, h, q); return; } fogLowKey = key;
+  fogFrame++; if (key === fogLowKey && fogFrame % 2) return; fogLowKey = key;
   if (fogLow.width !== w || fogLow.height !== h) { fogLow.width = w; fogLow.height = h; }
   const g = fogLow.getContext('2d')!; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
   const z = W.cam.z / q, ox = (W.vw / 2 - W.cam.x * W.cam.z) / q, oy = (W.vh / 2 - W.cam.y * W.cam.z) / q;
@@ -603,12 +630,11 @@ function drawFog(ctx: CanvasRenderingContext2D) {
   // second drifting layer for motion
   const m2 = new DOMMatrix(); m2.translateSelf(((-W.t * 9 - W.cam.x * W.cam.z) / q) % 700, ((W.t * 4 - W.cam.y * W.cam.z) / q) % 700); m2.scaleSelf(sc * 1.7, sc * 1.7); pat.setTransform(m2);
   g.globalCompositeOperation = 'source-atop'; g.globalAlpha = 0.45; g.fillRect(0, 0, w, h); g.globalAlpha = 1;
-  blitFog(ctx, w, h, q);
+  // landmark silhouettes hinting through the haze (drawn inside the fog only)
+  g.setTransform(W.cam.z / q, 0, 0, W.cam.z / q, ox, oy); drawSilhouettes(g); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over';
+  void ctx;
 }
 let fogLowKey = '', fogFrame = 0;
-function blitFog(ctx: CanvasRenderingContext2D, w: number, h: number, q: number) {
-  ctx.save(); ctx.setTransform(W.dpr, 0, 0, W.dpr, 0, 0); ctx.globalAlpha = 0.9; ctx.imageSmoothingEnabled = true; ctx.drawImage(fogLow!, 0, 0, w * q, h * q); ctx.restore();
-}
 /** dark silhouettes of landmarks peeking through the fog (curiosity) */
 const silCache = new Map<string, HTMLCanvasElement>();
 function silhouette(n: string) {
@@ -625,7 +651,7 @@ function drawSilhouettes(ctx: CanvasRenderingContext2D) {
   items.sort((a, b) => a.i + a.j - b.i - b.j);
   for (const d of items) {
     const p = iso(d.i + 0.5, d.j + 0.5); if (!visible(p.x, p.y)) continue; const c = silhouette(d.sp); if (!c) continue;
-    const w = TW * d.w, h = w * c.height / c.width; const f = fogValue(Math.floor(d.i), Math.floor(d.j)); ctx.globalAlpha = 0.32 * f; ctx.drawImage(c, p.x - w / 2, p.y + 10 - h, w, h);
+    const w = TW * d.w, h = w * c.height / c.width; const f = fogValue(Math.floor(d.i), Math.floor(d.j)); ctx.globalAlpha = 0.4 * f; ctx.drawImage(c, p.x - w / 2, p.y + 10 - h, w, h);
   }
   ctx.globalAlpha = 1;
 }
@@ -635,20 +661,18 @@ function drawLandmark(): { d: number; f: () => void } | null {
   const p = iso(LANDMARK_PAD[0], LANDMARK_PAD[1]); if (!visible(p.x, p.y)) return null;
   return { d: LANDMARK_PAD[0] + LANDMARK_PAD[1], f: () => drawSprite('spaceport', p.x, p.y + TH * 1.2, TW * 3.4) };
 }
-/** "Unlocks at Level N" markers on fogged zones (drawn above the fog) */
-function drawZoneMarkers(ctx: CanvasRenderingContext2D) {
-  const next = (S.revealed || 1) + 1;
+/** "Unlocks at Level N" markers on fogged zones: small DOM pills above the fog overlay (crisp text, no canvas cost) */
+let zmEls: HTMLElement[] | null = null;
+function drawZoneMarkers(_ctx: CanvasRenderingContext2D) {
+  if (!zmEls) { const root = document.createElement('div'); root.id = 'zmarks'; (document.getElementById('fogc') || document.getElementById('world')!).after(root);
+    zmEls = ZONES.map(z => { const e = document.createElement('div'); e.className = 'zm'; e.innerHTML = `<img src="${A('i_lock')}" alt="" draggable="false"><div><b>${z.name}</b><small>Unlocks at Level ${z.level}</small></div>`; root.appendChild(e); return e; }); }
+  const playing = document.body.classList.contains('playing') && !document.body.classList.contains('cinematic'); const next = (S.revealed || 1) + 1;
   ZONES.forEach((z, k) => {
-    if (z.level <= (S.revealed || 1) && k !== reveal.zone) return; if (k === reveal.zone) return;
-    const p = iso(z.center[0], z.center[1]); if (!visible(p.x, p.y)) return;
-    const soon = z.level === next; const s = (soon ? 0.85 : 0.68) / Math.max(0.42, W.cam.z);
-    ctx.save(); ctx.translate(p.x, p.y - 20 * s); ctx.scale(s, s); ctx.globalAlpha = soon ? 0.92 : 0.55;
-    ctx.font = '18px "Lilita One"'; const t1 = z.name, t2 = 'Unlocks at Level ' + z.level; const tw = Math.max(ctx.measureText(t1).width, ctx.measureText(t2).width * 0.8) + 58;
-    ctx.fillStyle = soon ? 'rgba(20,28,56,.82)' : 'rgba(40,18,14,.6)'; roundRect(ctx, -tw / 2, -24, tw, 48, 24); ctx.fill();
-    if (soon) { ctx.strokeStyle = `rgba(255,190,70,${0.6 + 0.3 * Math.sin(W.t * 3)})`; ctx.lineWidth = 3; ctx.stroke(); }
-    drawSprite('i_lock', -tw / 2 + 24, 14, 30);
-    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(t1, -tw / 2 + 44, -7);
-    ctx.font = '13px "Baloo 2"'; ctx.fillStyle = '#ffd39a'; ctx.fillText(t2, -tw / 2 + 44, 11); ctx.restore();
+    const e = zmEls![k]; const p = iso(z.center[0], z.center[1]);
+    const on = playing && z.level > (S.revealed || 1) && k !== reveal.zone && visible(p.x, p.y);
+    if (!on) { if (e.style.display !== 'none') e.style.display = 'none'; return; }
+    const soon = z.level === next; const sc = (soon ? 0.92 : 0.74) * Math.min(1, W.cam.z / 0.42); const sp = w2s(p.x, p.y);
+    e.style.display = ''; e.classList.toggle('soon', soon); e.style.transform = `translate(${sp.x.toFixed(1)}px, ${sp.y.toFixed(1)}px) translate(-50%, -100%) scale(${sc.toFixed(3)})`;
   });
 }
 /** revealed-area bounds (tile space) for the camera, with a small margin */

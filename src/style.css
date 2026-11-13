@@ -376,9 +376,81 @@ button:active:not(:disabled), .pill:active, .chip:active, .q:active { transform:
 #sheet[data-name="build"] .sheet-card { background:linear-gradient(180deg,#fffaf0,#fbefd9); }
 
 /* ---------- region reveal banner ---------- */
-#banner { position:fixed; left:50%; top:24%; z-index:45; transform:translate(-50%,-20px) scale(.9); opacity:0; pointer-events:none; text-align:center; padding:10px 28px 12px; border-radius:22px;
+#banner { position:fixed; left:50%; top:24%; z-index:60; transform:translate(-50%,-20px) scale(.9); opacity:0; pointer-events:none; text-align:center; padding:10px 28px 12px; border-radius:22px;
   background:linear-gradient(180deg,rgba(255,250,240,.97),rgba(251,233,204,.97)); box-shadow:0 0 0 3px #e7c79a, 0 12px 30px rgba(40,10,0,.4); }
 #banner small { display:block; font:13px 'Lilita One'; color:#c2410c; letter-spacing:1px; text-transform:uppercase; }
 #banner b { display:block; font-size:30px; color:#13284d; }
 #banner.show { animation:bannerIn 3.2s cubic-bezier(.34,1.56,.64,1) forwards; }
 @keyframes bannerIn { 0% { opacity:0; transform:translate(-50%,-20px) scale(.85); } 12% { opacity:1; transform:translate(-50%,0) scale(1); } 82% { opacity:1; transform:translate(-50%,0) scale(1); } 100% { opacity:0; transform:translate(-50%,-14px) scale(.96); } }
+
+/* ---------- fog overlay + zone markers ---------- */
+#fogc { position:fixed; inset:0; width:100vw; height:100vh; pointer-events:none; opacity:.9; }
+#zmarks { position:fixed; inset:0; pointer-events:none; overflow:hidden; }
+#zmarks .zm { position:absolute; left:0; top:0; display:flex; align-items:center; gap:6px; padding:5px 14px 5px 8px; border-radius:22px; background:rgba(40,18,14,.62); opacity:.72; transform-origin:50% 100%; white-space:nowrap; will-change:transform; }
+#zmarks .zm img { width:26px; height:26px; object-fit:contain; filter:drop-shadow(0 2px 2px rgba(0,0,0,.35)); }
+#zmarks .zm b { display:block; font:16px/1.05 'Lilita One'; color:#fff; }
+#zmarks .zm small { display:block; font:600 11px/1.1 'Baloo 2'; color:#ffd39a; }
+#zmarks .zm.soon { background:rgba(20,28,56,.85); opacity:.95; box-shadow:0 0 0 2px rgba(255,190,70,.75); animation:zmPulse 1.6s ease-in-out infinite; }
+@keyframes zmPulse { 50% { box-shadow:0 0 0 3px rgba(255,200,90,.35), 0 0 16px rgba(255,190,70,.35); } }
+
+/* ---------- research: HUD button + Tech Tree panel ---------- */
+.round.rp { position:relative; background:linear-gradient(#8b5cf6,#5b21b6); display:none; }
+.round.rp.on { display:grid; }
+.round.rp b { position:absolute; left:50%; bottom:-9px; transform:translateX(-50%); min-width:30px; padding:1px 6px; border-radius:10px; background:#1e1b4b; border:2px solid #fff; color:#fff; font:12px/1.1 'Lilita One'; white-space:nowrap; }
+#side:has(.round.rp.on) { gap:12px; }
+#buildBtn.pulse { animation:buildPulse 1.2s ease-in-out infinite; }
+@keyframes buildPulse { 50% { filter:drop-shadow(0 0 10px rgba(255,214,90,.95)) brightness(1.08); } }
+.lab-head { display:flex; gap:12px; align-items:center; }
+.lab-head .art { width:104px; height:104px; object-fit:contain; flex:0 0 104px; filter:drop-shadow(0 6px 6px rgba(60,20,0,.25)); }
+.lab-head h2 { margin:0 0 4px; } .lab-head h2 small { font-size:13px; }
+.lab-stats { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-bottom:6px; font-size:13px; }
+.rp-chip { display:inline-flex; align-items:center; gap:4px; padding:3px 10px 3px 6px; border-radius:14px; background:linear-gradient(#ede9fe,#ddd6fe); color:#4c1d95; font:15px 'Lilita One'; }
+.rp-chip .ic.sm { width:20px; height:20px; }
+.tech-active { display:flex; align-items:center; gap:10px; margin:10px 0 4px; padding:10px 12px; border-radius:18px; background:linear-gradient(135deg,#1e1b4b,#312e81); color:#fff; box-shadow:0 4px 12px rgba(49,46,129,.3); }
+.tech-active .ta-m { flex:1; min-width:0; } .tech-active small { display:block; font-size:11.5px; opacity:.85; } .tech-active b { font:17px 'Lilita One'; }
+.tech-active .bar { background:rgba(255,255,255,.18); height:9px; } .tech-active .bar i { background:linear-gradient(90deg,#a78bfa,#22d3ee); }
+.tech-active.done { background:linear-gradient(135deg,#065f46,#0e7490); animation:taGlow 1.4s ease-in-out infinite; }
+.tech-active.idle { background:linear-gradient(135deg,#334155,#1e293b); }
+.tech-active .btn { flex:0 0 auto; text-align:center; line-height:1.15; }
+@keyframes taGlow { 50% { box-shadow:0 0 0 3px rgba(52,211,153,.45), 0 4px 18px rgba(16,185,129,.45); } }
+.tt-h { margin:14px 0 6px; }
+.tgraph { position:relative; height:480px; border-radius:18px; background:radial-gradient(120% 90% at 50% 0%,#24305e,#141b38); padding:0; overflow:hidden; box-shadow:inset 0 0 0 2px rgba(255,255,255,.08); }
+.tlinks { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+.tlinks line { stroke-width:4; stroke-linecap:round; vector-effect:non-scaling-stroke; }
+.tlinks .l-off { stroke:rgba(255,255,255,.14); stroke-dasharray:2 7; }
+.tlinks .l-half { stroke:rgba(255,255,255,.3); stroke-dasharray:6 6; }
+.tlinks .l-live { stroke:#fde68a; stroke-dasharray:8 6; animation:dash 1.2s linear infinite; }
+.tlinks .l-done { stroke:#34d399; }
+.tlinks .l-cross { stroke-width:3; opacity:.85; }
+@keyframes dash { to { stroke-dashoffset:-28; } }
+.trow { position:relative; height:96px; }
+.tbranch { height:20px; display:flex; align-items:center; gap:4px; padding:2px 10px 0; font:12px 'Lilita One'; color:var(--bc); letter-spacing:.3px; text-transform:uppercase; }
+.tbranch .ic.sm { width:16px; height:16px; }
+.tnodes { display:grid; grid-template-columns:repeat(4,1fr); height:76px; }
+.tn { all:unset; cursor:pointer; display:flex; flex-direction:column; align-items:center; gap:2px; padding-top:4px; -webkit-tap-highlight-color:transparent; }
+.tn .tc { position:relative; width:52px; height:52px; border-radius:50%; display:grid; place-items:center; background:radial-gradient(circle at 35% 30%,#fff,#e2e8f0); box-shadow:0 0 0 3px var(--bc), 0 4px 8px rgba(0,0,0,.35); transition:transform .15s; }
+.tn .tni { width:36px; height:36px; object-fit:contain; filter:drop-shadow(0 2px 2px rgba(0,0,0,.25)); }
+.tn small { font:10.5px/1.1 'Baloo 2'; font-weight:700; color:#e2e8f0; text-align:center; max-width:88px; height:24px; overflow:hidden; }
+.tn.locked .tc { background:radial-gradient(circle at 35% 30%,#64748b,#334155); box-shadow:0 0 0 3px rgba(255,255,255,.18), 0 3px 6px rgba(0,0,0,.35); }
+.tn.locked .tni { filter:grayscale(1) brightness(.75); opacity:.7; } .tn.locked small { color:#94a3b8; }
+.tn.avail .tc { animation:tnAvail 1.8s ease-in-out infinite; }
+@keyframes tnAvail { 50% { box-shadow:0 0 0 3px var(--bc), 0 0 0 7px rgba(253,230,138,.35), 0 4px 8px rgba(0,0,0,.35); } }
+.tn.done .tc { background:radial-gradient(circle at 35% 30%,#ecfdf5,#a7f3d0); box-shadow:0 0 0 3px #10b981, 0 4px 8px rgba(0,0,0,.35); }
+.tn.active .tc { box-shadow:0 0 0 3px #a78bfa, 0 0 14px rgba(167,139,250,.8); }
+.tn.sel .tc { transform:scale(1.12); } .tn.sel small { color:#fde68a; }
+.tn em { position:absolute; right:-4px; bottom:-4px; width:22px; height:22px; border-radius:50%; display:grid; place-items:center; border:2px solid #fff; }
+.tn em .ic { width:14px; height:14px; margin:0; }
+.tn em.tk { background:#10b981; } .tn em.tl { background:#475569; }
+.tn em.tp { background:conic-gradient(#a78bfa 0 70%, #312e81 0); animation:spin 1.4s linear infinite; }
+@keyframes spin { to { transform:rotate(360deg); } }
+.tech-detail { display:flex; gap:12px; align-items:center; margin-top:10px; padding:12px; border-radius:18px; background:#fff; box-shadow:0 2px 10px rgba(80,40,10,.12); }
+.tech-detail .art { width:64px; height:64px; object-fit:contain; flex:0 0 64px; }
+.tech-detail.locked .art { filter:grayscale(.8); opacity:.7; }
+.td-m { flex:1; min-width:0; } .td-m small { color:#7c3aed; font:12px 'Lilita One'; } .td-m b { display:block; font:18px 'Lilita One'; color:#13284d; } .td-m p { margin:2px 0 6px; font-size:13px; }
+.td-req, .td-cost { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:12px; margin-top:4px; }
+.td-req span { display:inline-flex; align-items:center; gap:2px; padding:2px 8px; border-radius:10px; background:#f1f5f9; }
+.td-req .ok { background:#dcfce7; color:#166534; } .td-req .no { background:#fee2e2; color:#991b1b; }
+.tag.ok { background:#dcfce7; color:#166534; }
+#banner .ic.bn { width:34px; height:34px; vertical-align:-7px; }
+#banner .bn-fx { display:block; font:600 13px 'Baloo 2'; color:#475569; max-width:280px; margin:2px auto 0; }
+@media (max-width:420px) { .tech-detail { flex-wrap:wrap; } .tech-detail > .btn, .tech-detail > .tag { width:100%; text-align:center; } .tn small { font-size:9.5px; } }

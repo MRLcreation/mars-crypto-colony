@@ -3,16 +3,17 @@ import '@fontsource/baloo-2/latin-500.css';
 import '@fontsource/baloo-2/latin-700.css';
 import './style.css';
 import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm, WALK_FRAMES, startReveal } from './world';
-import { buildHud, tick, tutRender, updateHud } from './game';
-import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY } from './state';
+import { buildHud, tick, tutRender, updateHud, debugApi } from './game';
+import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY, rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } from './state';
 import { initTelegram, inTelegram, startParam, tgUser, cloudLoad } from './telegram';
 import { initTon } from './ton';
 import { tryAutoConnect, resumePending } from './wallet';
 import { sfx } from './sound';
+import { cloudBoot, startSync } from './sync'; // cloud save/backend (no-op offline)
 
 const SPRITES = ['bakery', 'bread', 'carrot', 'carrot_grow', 'cheese', 'coin', 'colonist_eng', 'colonist_sci', 'corn', 'corn_grow', 'dairy', 'g_planet', 'goat', 'golden', 'greenhouse',
   'habitat', 'hf_combat', 'hf_datacenter', 'hf_dome', 'hf_drone', 'hf_hero', 'hf_robot', 'hf_rocket', 'hf_tank', 'hq', 'juice', 'juicer', 'land', 'milk', 'mining', 'pen', 'plot', 'rocks',
-  'rover', 'ship_rare', 'shuttle', 'spaceport', 'sprout', 'token', 'usdt', 'warehouse', 'wheat', 'wheat_grow', 'i_lock', 'i_pin', 'i_hand', 'i_sickle', 'i_seedbag', 't_sign', 't_lamp', ...DECO_SPRITES, ...WALK_FRAMES];
+  'rover', 'ship_rare', 'shuttle', 'spaceport', 'sprout', 'token', 'usdt', 'warehouse', 'wheat', 'wheat_grow', 'i_lock', 'i_pin', 'i_hand', 'i_sickle', 'i_seedbag', 't_sign', 't_lamp', 'lab', 'lab2', 'techhub', 'i_rp', 'ore_iron', 'ore_ice', ...DECO_SPRITES, ...WALK_FRAMES];
 
 initTelegram(); // no-op outside Telegram
 // Referrals: ?ref=CODE on the web, startapp=ref_<telegramId> inside Telegram (arrives as start_param).
@@ -26,7 +27,7 @@ async function boot() {
     try { const raw = await Promise.race([cloudLoad(), new Promise<null>(r => setTimeout(() => r(null), 2500))]);
       if (raw) { const d = JSON.parse(raw); if (d?.v === 1 && (d.savedAt || 0) > (S.savedAt || 0) && (!d.tgId || d.tgId === tgUser?.id)) { replaceState(d); console.info('Loaded newer save from Telegram CloudStorage into', SAVE_KEY); } } } catch (e) { console.warn('cloud save ignored', e); }
   }
-  await Promise.all([loadImages(SPRITES, p => (bar.style.width = Math.round(p * 100) + '%')), document.fonts?.ready]);
+  await Promise.all([loadImages(SPRITES, p => (bar.style.width = Math.round(p * 100) + '%')), document.fonts?.ready, cloudBoot()]);
   initWorld(document.getElementById('world') as HTMLCanvasElement);
   ensureDaily(); fillOrders(); buildHud(); frame();
   document.getElementById('splash')!.classList.add('ready');
@@ -34,7 +35,7 @@ async function boot() {
   const start = () => {
     sfx('build'); document.getElementById('splash')!.classList.add('gone'); document.body.classList.add('playing');
     setTimeout(() => document.getElementById('splash')?.remove(), 700);
-    tutRender(); updateHud(); save();
+    tutRender(); updateHud(); save(); startSync();
   };
   play.addEventListener('click', start);
   if (DEBUG && new URLSearchParams(location.search).has('autoplay')) start();
@@ -42,10 +43,12 @@ async function boot() {
   tryAutoConnect(); resumePending();
   // TON Connect restores a previous wallet session; load it in Telegram or when TON is the selected network.
   if (inTelegram || S.netKey === 'ton') setTimeout(() => initTon().catch(e => console.warn('TON Connect init failed', e)), 600);
-  (window as any).__mcc = { S, W };
+  if (DEBUG) (window as any).__mcc = { S, W }; // test hooks: debug/test builds only
   // test hook (debug only): screen position of the first object of a given type
   if (DEBUG) (window as any).__mcc.storm = startDustStorm;
+  if (DEBUG) (window as any).__mcc.act = debugApi();
   if (DEBUG) (window as any).__mcc.reveal = startReveal;
+  if (DEBUG) Object.assign((window as any).__mcc, { hasLab: true, fx: { rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } });
   if (DEBUG) (window as any).__mcc.atObj = (o: any) => { const c = objCenter(o); return w2s(c.x, c.y); };
   if (DEBUG) (window as any).__mcc.at = (t: string, n = 0) => { const o = S.objects.filter(x => x.t === t)[n]; if (!o) return null; const c = objCenter(o); return w2s(c.x, c.y); };
 }

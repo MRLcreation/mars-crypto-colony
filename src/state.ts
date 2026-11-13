@@ -1,7 +1,10 @@
 import { tgUser, inTelegram, cloudSave } from './telegram';
-import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP, MAP_MIN, MAP_MAX, ZONES, zoneOf } from './data';
+import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP, MAP_MIN, MAP_MAX, ZONES, zoneOf, TECH, LAB_TIERS, TechEffect } from './data';
 
-export const DEBUG = new URLSearchParams(location.search).has('debug');
+/** ?debug=1 (cheat panel, 8x timers, test hooks) only works in dev builds or test builds made with VITE_ALLOW_DEBUG=1
+ *  (`npm run build:test`); the production build that Railway runs (`npm run build`) ignores it. */
+export const DEBUG_ALLOWED = !!import.meta.env.DEV || import.meta.env.VITE_ALLOW_DEBUG === '1';
+export const DEBUG = DEBUG_ALLOWED && new URLSearchParams(location.search).has('debug');
 export const TIME_SCALE = DEBUG ? 8 : 1; // debug: timers run 8x faster
 export const now = () => Date.now();
 // Saves are keyed per Telegram user inside Telegram (several accounts can share one device).
@@ -12,7 +15,9 @@ export interface Obj { id: number; t: string; x: number; y: number; w: number; h
   fedAt?: number; milkAt?: number;                              // pens
   queue?: { endAt: number; dur: number }[];                     // factories
   lastCollect?: number;                                         // mining
-  builtAt?: number; land?: string; }
+  builtAt?: number; land?: string;
+  tier?: number;                                                // research lab tier (1..3)
+}
 export interface Order { id: number; req: Partial<Record<ItemKey, number>>; coins: number; xp: number; mars: number; from: string; readyAt: number }
 export interface InvItem { uid: number; cat: string; placed?: boolean; assigned?: boolean; listed?: { price: number; at: number; sellAt: number } }
 export interface Tx { id: string; kind: 'topup' | 'game'; label: string; amount: string; at: number;
@@ -29,6 +34,8 @@ export interface State {
   deeds: { x: number; y: number; cat: string }[];
   /** highest level whose map zone has been revealed (fog cleared) */
   revealed?: number;
+  /** research: points, last accrual time, finished techs, the one active research (claimable once endAt passes) */
+  rp: number; rpAt: number; research: { done: string[]; active: { id: string; endAt: number; dur: number } | null };
   lastSeed?: string; boughtListings?: string[]; guildName?: string; chestClaimed?: boolean; seasonClaimed?: number[];
   shuttle: boolean; startedAt: number; levelStartAt: number; seenLevel: number;
   savedAt?: number; tgId?: number;
@@ -39,7 +46,8 @@ export function freshState(): State {
   for (let i = 6; i <= 11; i++) for (let j = 6; j <= 11; j++) owned.push(i + ',' + j);
   const s: State = {
     v: 1, name: tgUser ? (tgUser.first_name || tgUser.username || 'Commander').slice(0, 18) : 'Commander', tgId: tgUser?.id, coins: 1250, mars: 48, xp: 0, level: 1,
-    items: { wheat: 0, corn: 0, carrot: 0, milk: 0, bread: 0, cheese: 0, juice: 0 },
+    items: { wheat: 0, corn: 0, carrot: 0, milk: 0, bread: 0, cheese: 0, juice: 0, ore: 0, ice: 0 },
+    rp: 0, rpAt: now(), research: { done: [], active: null },
     objects: [], owned, nextId: 1, orders: [], daily: { date: '', prog: {}, claimed: {} },
     stats: { harvested: 0, deliveries: 0, produced: 0, milk: 0, earned: 0 }, inv: [], sold: {},
     txs: [], credited: {}, netKey: inTelegram ? 'ton' : 'bsc', tutorial: 0, revealed: 1, sound: true, guild: null, guildChest: 0, guildDonated: 0,
@@ -58,9 +66,16 @@ export let S: State = load();
 function load(): State {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) { const d = JSON.parse(raw); if (d && d.v === 1) { if (d.revealed == null) d.revealed = d.level || 1; return Object.assign(freshState(), d); } }
+    if (raw) { const d = JSON.parse(raw); if (d && d.v === 1) return migrate(d); }
   } catch (e) { console.warn('save load failed', e); }
   return freshState();
+}
+/** fills in fields added after a save was written (reveal progress, research, new item kinds) */
+function migrate(d: any): State {
+  if (d.revealed == null) d.revealed = d.level || 1;
+  const f = freshState(); d.items = { ...f.items, ...(d.items || {}) };
+  if (!d.research) d.research = { done: [], active: null }; if (d.rp == null) d.rp = 0; if (!d.rpAt) d.rpAt = now();
+  return Object.assign(f, d);
 }
 export function save() {
   S.savedAt = now(); const json = JSON.stringify(S);
@@ -68,7 +83,7 @@ export function save() {
   cloudSave(json); // Telegram CloudStorage sync (no-op outside Telegram)
 }
 /** Replace the in-memory save (used when Telegram CloudStorage holds a newer save than this device). */
-export function replaceState(d: any) { if (d && d.v === 1) { if (d.revealed == null) d.revealed = d.level || 1; S = Object.assign(freshState(), d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
+export function replaceState(d: any) { if (d && d.v === 1) { S = migrate(d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
 /** Fog-of-war zones: tile is revealed once its zone level <= S.revealed */
 export const isRevealed = (i: number, j: number) => { const z = zoneOf(i, j); return z >= 0 && ZONES[z].level <= (S.revealed || 1); };
 export function resetSave() { localStorage.removeItem(SAVE_KEY); S = freshState(); save(); location.reload(); }
@@ -88,7 +103,9 @@ export const storageCap = () => S.objects.reduce((a, o) => a + (BUILDINGS[o.t].s
 export const storageUsed = () => Object.values(S.items).reduce((a, b) => a + b, 0);
 export const population = () => S.objects.reduce((a, o) => a + (BUILDINGS[o.t].pop || 0), 0) + S.inv.filter(i => i.assigned && CATALOG.find(c => c.id === i.cat)?.tab === 'Colonists').length;
 export const regionUnlocked = (r: number) => S.level >= REGIONS[r].level;
-export const isOwned = (i: number, j: number) => S.owned.includes(i + ',' + j);
+let ownSet = new Set<string>(), ownSrc: string[] | null = null, ownLen = -1;
+/** owned-tile test through a Set (rebuilt when tiles are bought); was a linear scan per call */
+export const isOwned = (i: number, j: number) => { if (ownSrc !== S.owned || ownLen !== S.owned.length) { ownSet = new Set(S.owned); ownSrc = S.owned; ownLen = S.owned.length; } return ownSet.has(i + ',' + j); };
 export const onDeed = (i: number, j: number) => S.deeds.some(d => i >= d.x && i < d.x + 2 && j >= d.y && j < d.y + 2);
 export function effect(kind: string) {
   let v = 0;
@@ -97,10 +114,25 @@ export function effect(kind: string) {
     if (!needsAssign || it.assigned) v += c.effect.v; }
   return v;
 }
-export const factorySpeed = () => 1 + 0.05 * count('habitat') + 0.1 * count('biodome') + effect('factory') / 100;
-export const cropSpeed = () => 1 + (count('dome') ? 0.2 : 0) + effect('crop') / 100;
-export const deliveryMul = () => 1 + (count('rocketpad') ? 0.2 : 0) + effect('delivery') / 100;
-export const miningRate = () => (2 * (1 + 0.5 * count('datacenter') + effect('mining') / 100)) / 60000; // MARS per ms per facility
+// ---------- research effects (summed over finished techs) ----------
+export function rs(kind: TechEffect) { let v = 0; for (const id of S.research.done) { const t = TECH.find(x => x.id === id); if (t) for (const [k, n] of t.fx) if (k === kind) v += n; } return v; }
+export const hasTech = (id: string) => S.research.done.includes(id);
+export const labObj = () => S.objects.find(o => o.t === 'lab');
+/** Research Points per real minute from the lab tier (+50% with a Tech Hub) */
+export const rpPerMin = () => { const l = labObj(); if (!l) return 0; return LAB_TIERS[(l.tier || 1) - 1].rp * (count('techhub') ? 1.5 : 1); };
+export const researchSpeed = () => 1 + (count('techhub') ? 0.15 : 0);
+export const researchMs = (id: string) => TECH.find(t => t.id === id)!.time * 1000 / TIME_SCALE / researchSpeed();
+let rpFrac = 0;
+/** passive RP from the lab (also while away, capped at 8 hours) */
+export function accrueRP() {
+  const t = now(); const dt = Math.min(8 * 3600e3, Math.max(0, t - (S.rpAt || t))); S.rpAt = t; const r = rpPerMin(); if (!r) return;
+  rpFrac += dt / 60000 * r * TIME_SCALE; const whole = Math.floor(rpFrac); if (whole >= 1) { rpFrac -= whole; S.rp += whole; bump('rp', whole); emit('hud'); }
+}
+export const penMax = () => (BUILDINGS.pen.max || 3) + rs('pens');
+export const factorySpeed = () => 1 + 0.05 * count('habitat') + 0.1 * count('biodome') + effect('factory') / 100 + rs('factory') / 100;
+export const cropSpeed = () => 1 + (count('dome') ? 0.2 : 0) + effect('crop') / 100 + rs('crop') / 100;
+export const deliveryMul = () => 1 + (count('rocketpad') ? 0.2 : 0) + effect('delivery') / 100 + rs('delivery') / 100;
+export const miningRate = () => (2 * (1 + 0.5 * count('datacenter') + effect('mining') / 100 + rs('mining') / 100)) / 60000; // MARS per ms per facility
 export const colonyValue = () => {
   let v = S.coins * 0.2 + S.mars * 25 + S.level * 800 + S.owned.length * 120;
   for (const o of S.objects) v += (BUILDINGS[o.t].cost || 0) * 0.8 + (BUILDINGS[o.t].costMars || 0) * 20;
@@ -157,6 +189,8 @@ export const DAILY = [
   { key: 'market', name: 'Visit the NFT Marketplace', goal: 1, coins: 50, mars: 2, icon: 'token' },
   { key: 'invite', name: 'Invite a friend (share referral link)', goal: 1, coins: 100, mars: 5, icon: 'colonist_sci' },
   { key: 'milk', name: 'Collect milk 2 times', goal: 2, coins: 90, mars: 2, icon: 'milk' },
+  { key: 'research', name: 'Complete a research project', goal: 1, coins: 150, mars: 4, icon: 'i_rp', level: 2 },
+  { key: 'rp', name: 'Earn 30 Research Points', goal: 30, coins: 80, mars: 2, icon: 'i_rp', level: 2 },
 ];
 export const todayKey = () => new Date().toISOString().slice(0, 10);
 export function ensureDaily() { if (S.daily.date !== todayKey()) S.daily = { date: todayKey(), prog: {}, claimed: {} }; }
@@ -178,10 +212,15 @@ export function availableItems(): ItemKey[] {
   if (count('bakery')) a.push('bread');
   if (count('dairy')) a.push('cheese');
   if (count('juicer')) a.push('juice');
+  if (hasTech('min2') && count('mining')) a.push('ore');
+  if (hasTech('min4') && count('mining')) a.push('ice');
   return a;
 }
 export function makeOrder(): Order {
-  const av = availableItems(); const req: Partial<Record<ItemKey, number>> = {};
+  // balance: an item already asked for by 2+ open orders is left out of new ones (when there is a choice), so a slow
+  // item (milk from one goat pen, say) cannot slowly take over the whole order board
+  const all = availableItems(); const busy = (k: ItemKey) => S.orders.filter(o => o.req[k]).length >= 2;
+  const av = all.filter(k => !busy(k)).length ? all.filter(k => !busy(k)) : all; const req: Partial<Record<ItemKey, number>> = {};
   const kinds = Math.min(av.length, 1 + Math.floor(Math.random() * Math.min(3, av.length)));
   const pool = [...av].sort(() => Math.random() - 0.5).slice(0, kinds);
   let val = 0;
@@ -189,7 +228,8 @@ export function makeOrder(): Order {
   const coins = Math.round(val * 1.6 + 10);
   return { id: S.nextId++, req, coins, xp: Math.max(3, Math.round(val / 6)), mars: Math.random() < 0.35 ? Math.max(1, Math.round(val / 40)) : 0, from: FROM[Math.floor(Math.random() * FROM.length)], readyAt: 0 };
 }
-export const orderSlots = () => 3 + (count('rocketpad') ? 1 : 0);
+export const orderSlots = () => 3 + (count('rocketpad') ? 1 : 0) + rs('orders');
+export const mineCap = () => 20 + rs('minecap');
 export function fillOrders() {
   while (S.orders.length < orderSlots()) S.orders.push(makeOrder());
 }

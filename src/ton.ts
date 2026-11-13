@@ -13,6 +13,7 @@
  */
 import type { TonConnectUI } from '@tonconnect/ui';
 import { TON_TREASURY_ADDRESS, TON_USDT_MASTER, TON_USDT_DECIMALS, TONCENTER_API, TONCENTER_KEY, TONCONNECT_MANIFEST_URL, TON_GAS, VERIFIER_URL, tgConfigured, tgAppLink } from './config';
+import { serverVerifyTopup, markGrantApplied } from './sync'; // [cloud] server-side verification + crediting
 import { S, save, emit, addCoins, Tx, now } from './state';
 import { inTelegram } from './telegram';
 
@@ -130,6 +131,19 @@ async function pollTon(tx: Tx) {
   const deadline = tx.at + 30 * 60_000;
   const tick = async () => {
     try {
+      // [cloud] Backend available: the SERVER matches the jetton transfer and credits (source of truth). Below = offline fallback.
+      const sv = await serverVerifyTopup('ton', { order: tx.order, queryId: tx.qid, player: tx.from, usdt: tx.usdt });
+      if (sv) {
+        if (sv.pending) {
+          if (now() > deadline && !sv.review) { tx.status = 'failed'; tx.note = `No matching transfer for ${tx.order} found within 30 min. If USD₮ left your wallet, contact support with this order code.`; done(); return; }
+          tx.note = `Order ${tx.order} · ${sv.review ? 'waiting for manual review' : 'server waiting for the transfer on TON…'}`; save(); emit('txs'); setTimeout(tick, sv.review ? 30000 : 8000); return;
+        }
+        if (!sv.ok) { tx.status = 'failed'; tx.note = 'Server rejected: ' + (sv.error || 'unknown'); done(); return; }
+        const key = 'ton:' + tx.order;
+        if (sv.grantId && !markGrantApplied(sv.grantId)) S.credited[key] = true; // already credited via cloud sync
+        if (!S.credited[key]) { S.credited[key] = true; addCoins(tx.coins!, 'USD₮ top-up verified (TON)'); emit('toast', `Payment verified on TON! +${tx.coins!.toLocaleString()} coins`, 'usdt'); emit('coinburst', tx.coins); }
+        tx.status = 'success'; tx.note = `Order ${tx.order} · verified by server`; done(); refreshTonBalance(); return;
+      }
       const treasury = c.Address.parse(TON_TREASURY_ADDRESS).toRawString();
       const j = await api(`/jetton/transfers?owner_address=${encodeURIComponent(treasury)}&jetton_master=${TON_USDT_MASTER}&direction=in&start_utime=${Math.floor(tx.at / 1000) - 120}&limit=100&sort=desc`);
       const eq = (a: string, b: string) => { try { return c.Address.parse(a).equals(c.Address.parse(b)); } catch { return false; } };

@@ -1,7 +1,7 @@
 // Static game data: items, crops, buildings, levels, marketplace catalog, demo players.
 export const A = (n: string) => `./assets/${n}.webp`;
 
-export type ItemKey = 'wheat' | 'corn' | 'carrot' | 'milk' | 'bread' | 'cheese' | 'juice';
+export type ItemKey = 'wheat' | 'corn' | 'carrot' | 'milk' | 'bread' | 'cheese' | 'juice' | 'ore' | 'ice';
 export const ITEMS: Record<ItemKey, { name: string; icon: string; sell: number }> = {
   wheat: { name: 'Wheat', icon: 'wheat', sell: 4 },
   corn: { name: 'Corn', icon: 'corn', sell: 7 },
@@ -10,6 +10,8 @@ export const ITEMS: Record<ItemKey, { name: string; icon: string; sell: number }
   bread: { name: 'Bread', icon: 'bread', sell: 26 },
   cheese: { name: 'Cheese', icon: 'cheese', sell: 40 },
   juice: { name: 'Juice', icon: 'juice', sell: 46 },
+  ore: { name: 'Iron Ore', icon: 'ore_iron', sell: 30 },
+  ice: { name: 'Ice Crystals', icon: 'ore_ice', sell: 55 },
 };
 
 export const CROPS: Record<string, { item: ItemKey; seed: number; time: number; yield: number; xp: number; level: number; grow: string }> = {
@@ -21,7 +23,7 @@ export const CROPS: Record<string, { item: ItemKey; seed: number; time: number; 
 export interface Recipe { out: ItemKey; outQty: number; in: Partial<Record<ItemKey, number>>; time: number; xp: number }
 export interface BDef {
   key: string; name: string; sprite: string; w: number; h: number; cost: number; costMars?: number;
-  level: number; cat: 'farm' | 'production' | 'colony' | 'crypto' | 'special'; desc: string;
+  level: number; cat: 'farm' | 'production' | 'colony' | 'crypto' | 'special' | 'tech'; desc: string;
   recipe?: Recipe; scale?: number; max?: number; pop?: number; storage?: number; lift?: number;
 }
 export const BUILDINGS: Record<string, BDef> = {
@@ -47,9 +49,11 @@ export const BUILDINGS: Record<string, BDef> = {
   shrub: { key: 'shrub', name: 'Martian Shrub', sprite: 't_shrub', w: 1, h: 1, cost: 120, level: 2, cat: 'special', desc: 'Decor · +1% colony value. Hardy red flora.', scale: 0.85 },
   crystals: { key: 'crystals', name: 'Crystal Garden', sprite: 't_purple', w: 1, h: 1, cost: 220, level: 3, cat: 'special', desc: 'Decor · +2% colony value. Glowing crystals.', scale: 0.8 },
   lamp: { key: 'lamp', name: 'Colony Lamp', sprite: 't_lamp', w: 1, h: 1, cost: 60, level: 1, cat: 'special', desc: 'Decor · +1% colony value. Cosy blue light.', scale: 0.55 },
+  lab: { key: 'lab', name: 'Research Lab', sprite: 'lab', w: 2, h: 2, cost: 500, level: 2, cat: 'tech', desc: 'Makes Research Points over time. Tap it to open the Tech Tree.', max: 1 },
+  techhub: { key: 'techhub', name: 'Tech Hub', sprite: 'techhub', w: 2, h: 2, cost: 3500, costMars: 50, level: 9, cat: 'tech', desc: '+50% Research Points, research 15% faster.', max: 1 },
   rocks: { key: 'rocks', name: 'Crystal Rocks', sprite: 'rocks', w: 1, h: 1, cost: 0, level: 99, cat: 'special', desc: '' },
 };
-export const BUILD_ORDER = ['plot', 'pen', 'bakery', 'habitat', 'dairy', 'mining', 'juicer', 'warehouse', 'dome', 'datacenter', 'rocketpad', 'defense', 'biodome', 'spaceport', 'lamp', 'beacon', 'shrub', 'crystals'];
+export const BUILD_ORDER = ['lab', 'techhub', 'plot', 'pen', 'bakery', 'habitat', 'dairy', 'mining', 'juicer', 'warehouse', 'dome', 'datacenter', 'rocketpad', 'defense', 'biodome', 'spaceport', 'lamp', 'beacon', 'shrub', 'crystals'];
 
 // XP needed to REACH level i+1 (index 0 = level 1)
 export const LEVEL_XP = [0, 25, 70, 140, 240, 370, 530, 720, 950, 1220, 1530, 1900];
@@ -153,3 +157,46 @@ export function zoneOf(i: number, j: number) {
 // zone centres = mean of their tiles
 { const acc = ZONES.map(() => [0, 0, 0]); for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) { const z = zoneOf(i, j); acc[z][0] += i + 0.5; acc[z][1] += j + 0.5; acc[z][2]++; }
   ZONES.forEach((z, k) => { if (k && acc[k][2]) z.center = [acc[k][0] / acc[k][2], acc[k][1] / acc[k][2]]; }); }
+
+// ---------- research / tech tree ----------
+/** Lab tiers: RP per minute (real time) and the upgrade price to reach the tier. */
+export const LAB_TIERS = [
+  { name: 'Research Lab', sprite: 'lab', rp: 2, cost: 0, mars: 0, level: 2 },
+  { name: 'Advanced Lab', sprite: 'lab2', rp: 5, cost: 1500, mars: 0, level: 5 },
+  { name: 'Advanced Lab II', sprite: 'lab2', rp: 9, cost: 3500, mars: 40, level: 8 },
+];
+export type TechEffect = 'crop' | 'yield' | 'milkspeed' | 'milk' | 'pens' | 'factory' | 'queue' | 'delivery' | 'drone' | 'orders' | 'mining' | 'minecap' | 'ore' | 'ice';
+export interface Tech { id: string; branch: string; tier: number; name: string; desc: string; icon: string; rp: number; coins: number; time: number; level: number; req: string[]; fx: [TechEffect, number][] }
+export const BRANCHES = [
+  { key: 'agri', name: 'Agriculture', icon: 'wheat', color: '#84cc16' },
+  { key: 'live', name: 'Livestock', icon: 'goat', color: '#f59e0b' },
+  { key: 'ind', name: 'Industry', icon: 'bakery', color: '#f97316' },
+  { key: 'log', name: 'Logistics', icon: 'hf_drone', color: '#38bdf8' },
+  { key: 'min', name: 'Mining', icon: 'mining', color: '#a78bfa' },
+];
+const T = (id: string, branch: string, tier: number, name: string, desc: string, icon: string, fx: [TechEffect, number][], req: string[] = []): Tech => {
+  const P = [[20, 200, 60, 2], [60, 600, 180, 4], [150, 1500, 480, 6], [300, 3000, 900, 9]][tier - 1];
+  return { id, branch, tier, name, desc, icon, rp: P[0], coins: P[1], time: P[2], level: P[3], req: tier > 1 ? [branch + (tier - 1), ...req] : req, fx };
+};
+export const TECH: Tech[] = [
+  T('agri1', 'agri', 1, 'Hydroponic Soil', 'Crops grow 10% faster.', 'sprout', [['crop', 10]]),
+  T('agri2', 'agri', 2, 'Rich Harvest', '+15% chance of a bonus crop per harvest.', 'wheat', [['yield', 15]]),
+  T('agri3', 'agri', 3, 'Martian Fertilizer', 'Crops grow 15% faster.', 'corn', [['crop', 15]]),
+  T('agri4', 'agri', 4, 'Gene-tuned Seeds', 'Crops grow 15% faster, +20% bonus crop chance.', 'carrot', [['crop', 15], ['yield', 20]], ['ind3']),
+  T('live1', 'live', 1, 'Happy Goats', 'Goats make milk 25% faster.', 'goat', [['milkspeed', 25]]),
+  T('live2', 'live', 2, 'Bigger Pens', '+1 Goat Pen allowed.', 'pen', [['pens', 1]]),
+  T('live3', 'live', 3, 'Premium Milk', '+1 milk per collection.', 'milk', [['milk', 1]], ['agri2']),
+  T('live4', 'live', 4, 'Herd Genetics', '+1 Goat Pen allowed, milk 25% faster.', 'cheese', [['pens', 1], ['milkspeed', 25]]),
+  T('ind1', 'ind', 1, 'Assembly Lines', 'Factories work 10% faster.', 'i_factory', [['factory', 10]]),
+  T('ind2', 'ind', 2, 'Extra Queue Slot', '+1 production queue slot in every factory.', 'bread', [['queue', 1]]),
+  T('ind3', 'ind', 3, 'Automation', 'Factories work 15% faster.', 'hf_robot', [['factory', 15]]),
+  T('ind4', 'ind', 4, 'Smart Queue', '+1 more production queue slot.', 'juice', [['queue', 1]]),
+  T('log1', 'log', 1, 'Cargo Drones', 'Drone delivery rewards +10%.', 'hf_drone', [['delivery', 10]]),
+  T('log2', 'log', 2, 'Turbo Rotors', 'Drones return 50% faster.', 'i_rocket', [['drone', 50]]),
+  T('log3', 'log', 3, 'Cargo Bay', '+1 delivery order slot.', 'i_crate', [['orders', 1]], ['ind2']),
+  T('log4', 'log', 4, 'Interplanetary Contracts', 'Drone delivery rewards +20%.', 'hf_rocket', [['delivery', 20]]),
+  T('min1', 'min', 1, 'Diamond Drills', 'MARS mining 15% faster.', 'i_pick', [['mining', 15]]),
+  T('min2', 'min', 2, 'Iron Ore Extraction', 'Mining payouts also bring up Iron Ore (new item).', 'ore_iron', [['ore', 1]]),
+  T('min3', 'min', 3, 'Deep Core Mining', 'MARS mining 25% faster, holds 30 MARS.', 'hf_datacenter', [['mining', 25], ['minecap', 10]]),
+  T('min4', 'min', 4, 'Polar Ice Drilling', 'Mining payouts also bring up Ice Crystals (new item).', 'ore_ice', [['ice', 1]], ['log3']),
+];
