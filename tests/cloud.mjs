@@ -1,0 +1,103 @@
+// Browser end-to-end test of the cloud backend + admin panel screenshots: node tests/cloud.mjs  (needs `npm run build:test` first: it uses ?debug test hooks, which production builds ignore)
+// Uses TEST_DATABASE_URL like tests/server.mjs (creates/drops its own database).
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import { chromium } from '@playwright/test';
+import { mkdirSync } from 'node:fs';
+
+const ADMIN_URL = process.env.TEST_DATABASE_URL || 'postgres://postgres@127.0.0.1:5433/postgres';
+const dbName = 'mcc_e2e_' + process.pid;
+const root = new pg.Client({ connectionString: ADMIN_URL }); await root.connect(); await root.query(`CREATE DATABASE ${dbName}`);
+Object.assign(process.env, { JWT_SECRET: 'e2e', ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'e2e-password', SAVE_MIN_INTERVAL_MS: '0', TREASURY_ADDRESS: '0x1111111111111111111111111111111111111111' });
+const { createApp } = await import('../server/index.mjs');
+const app = await createApp({ databaseUrl: ADMIN_URL.replace(/\/[^/]*$/, '/' + dbName) });
+const srv = app.listen(0); const BASE = `http://127.0.0.1:${srv.address().port}`;
+const { q, pool } = await import('../server/db.mjs');
+mkdirSync('screenshots', { recursive: true });
+const b = await chromium.launch(); let failed = false;
+const log = (...a) => console.log('  ', ...a);
+try {
+  // ---------------- player: play -> cloud save -> reload restores ----------------
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const p = await ctx.newPage(); const errs = [];
+  p.on('pageerror', e => errs.push('pageerror: ' + e.message));
+  await p.goto(BASE + '/?debug=1'); await p.waitForSelector('#splash.ready', { timeout: 20000 });
+  await p.click('#play', { force: true }); await p.waitForTimeout(1500);
+  const cloud = () => p.evaluate(() => ({ online: window.__mccCloud.online, uid: window.__mccCloud.uid, version: window.__mccCloud.version }));
+  assert.ok((await cloud()).online, 'client sees the backend'); const uid = (await cloud()).uid; assert.ok(uid > 0, 'signed in (device account)');
+  // plant wheat on the first plot like a player would
+  const c = await p.evaluate(() => window.__mcc.at('plot', 0)); await p.mouse.click(c.x, c.y - 10); await p.waitForTimeout(500);
+  await p.evaluate(() => document.querySelector('button.seed[data-c="wheat"]')?.click()); await p.waitForTimeout(500);
+  const planted = await p.evaluate(() => window.__mcc.S.objects.filter(o => o.t === 'plot' && o.crop).length); log('planted plots:', planted);
+  await p.evaluate(() => { window.__mcc.S.name = 'Cloud Tester'; });
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // tab switch -> immediate sync
+  await p.waitForFunction(() => window.__mccCloud.version >= 1, null, { timeout: 15000 }).catch(() => {});
+  await p.waitForTimeout(9000); // debounced background sync (8 s)
+  let row = (await q('SELECT state, version FROM saves WHERE user_id = $1', [uid])).rows[0];
+  assert.ok(row, 'cloud save stored'); const cloudPlanted = row.state.objects.filter(o => o.t === 'plot' && o.crop).length;
+  assert.equal(cloudPlanted, planted, 'planted crops are in the cloud save'); log('cloud save v' + row.version, 'planted', cloudPlanted);
+  // wipe the local save (keep the account token) and reload: the colony must come back from the server
+  await p.evaluate(() => { for (const k of Object.keys(localStorage)) if (k.startsWith('mcc_save_v1')) localStorage.removeItem(k); });
+  await p.reload(); await p.waitForSelector('#splash.ready', { timeout: 20000 });
+  const restored = await p.evaluate(() => window.__mcc.S.objects.filter(o => o.t === 'plot' && o.crop).length);
+  assert.equal(restored, planted, 'reload restored the colony from the cloud'); log('restored from cloud after wiping local save:', restored);
+  await p.click('#play', { force: true }); await p.waitForTimeout(1200);
+
+  // ---------------- admin: grant coins -> appears in the running game ----------------
+  const before = await p.evaluate(() => window.__mcc.S.coins);
+  const actx = await b.newContext({ viewport: { width: 1440, height: 900 } }); const a = await actx.newPage();
+  a.on('pageerror', e => errs.push('admin pageerror: ' + e.message));
+  await a.goto(BASE + '/admin/'); await a.waitForSelector('#login-form'); await a.screenshot({ path: 'screenshots/admin_login.png' });
+  await a.fill('[name=username]', 'admin'); await a.fill('[name=password]', 'e2e-password'); await a.click('button[type=submit]');
+  await a.waitForSelector('.kpi'); 
+  await a.goto(BASE + `/admin/#/users/${uid}`); await a.waitForSelector('[data-x="grant"]');
+  await a.click('[data-x="grant"]'); await a.fill('[name=amount]', '2500'); await a.fill('[name=reason]', 'Welcome gift'); await a.click('#modal-card button[type=submit]');
+  await a.waitForTimeout(800);
+  await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange'))); // returning to the tab polls the server
+  await p.waitForFunction(b => window.__mcc.S.coins >= b + 2500, before, { timeout: 40000 });
+  log('admin grant arrived in game: coins', before, '->', await p.evaluate(() => window.__mcc.S.coins));
+  await p.waitForTimeout(600); await p.screenshot({ path: 'screenshots/cloud_grant_toast.png' });
+
+  await a.waitForTimeout(4000); // let the admin toast fade before screenshots
+  // ---------------- seed realistic data for the admin screenshots ----------------
+  const names = ['Nova', 'RedFox', 'SatoshiMars', 'Olympus', 'HodlFarmer', 'CraterQueen', 'DustRider', 'PhobosPete', 'Valles', 'IceMiner', 'RoverRita', 'DomeKeeper'];
+  for (let i = 0; i < names.length; i++) {
+    const lvl = 1 + (i * 7) % 12; const tg = i % 3 !== 0;
+    const u = (await q(`INSERT INTO users (display_name, referral_code, platform, telegram_id, username, level, xp, coins, mars, colony_value, created_at, last_seen) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now() - ($11 || ' days')::interval, now() - ($12 || ' hours')::interval) RETURNING id`,
+      [names[i], 'MRL-S' + i, tg ? 'telegram' : 'web', tg ? 9000 + i : null, tg ? names[i].toLowerCase() : null, lvl, [0, 25, 70, 140, 240, 370, 530, 720, 950, 1220, 1530, 1900][lvl - 1] + 5, 800 + i * 950, 40 + i * 12, 4000 + lvl * 5200 + i * 300, i % 9, i * 3])).rows[0];
+    await q('INSERT INTO saves (user_id, state) VALUES ($1, $2)', [u.id, { v: 1, name: names[i], level: lvl, coins: 800 + i * 950, mars: 40, xp: 0, objects: [], owned: [] }]);
+    await q('INSERT INTO daily_activity (user_id, day) SELECT $1, current_date - g FROM generate_series(0, $2) g ON CONFLICT DO NOTHING', [u.id, i % 6]);
+    if (i % 4 === 1) await q(`INSERT INTO topups (user_id, chain, tx_hash, amount_usdt, coins, status, from_address, verified_at, created_at) VALUES ($1,'evm:56',$2,$3,$4,'verified','0xA1b2C3d4E5f60718293a4B5c6D7e8F9012345678', now() - ($5 || ' days')::interval, now() - ($5 || ' days')::interval)`, [u.id, '0x' + String(i).padStart(2, '0').repeat(32), [5, 10, 25, 50][i % 4], [500, 1100, 3000, 6500][i % 4], i % 5]);
+  }
+  const rv = (await q('SELECT id FROM users WHERE display_name = $1', ['DustRider'])).rows[0].id;
+  await q(`INSERT INTO topups (user_id, chain, tx_hash, amount_usdt, coins, status, from_address, error) VALUES ($1,'evm:137',$2,25,3000,'review','0x9f8E7d6C5b4A39281706F5e4D3c2B1a098765432','sender is not the wallet linked to this account')`, [rv, '0x' + 'be'.repeat(32)]);
+  await q(`INSERT INTO topups (user_id, chain, order_ref, amount_usdt, coins, status, from_address, error) VALUES ($1,'ton','MCC-7QX2K',10,1100,'pending','0:4A6B…','transfer not found yet')`, [rv]);
+  await q(`INSERT INTO events (kind, title, body, ends_at) VALUES ('event','Red Harvest Festival','Harvest crops this week to fill the community silo. Top colonies win the Golden Rocket trophy.', now() + interval '6 days')`);
+  await q(`UPDATE users SET flags = '{"anticheat":2,"lastViolation":"coins jump 48210 in 12s"}' WHERE display_name = 'PhobosPete'`);
+
+  const shots = [['dashboard', '#/dashboard', '.kpi'], ['users', '#/users', '#rows tr'], ['user_detail', `#/users/${uid}`, '.tabs'], ['topups', '#/topups', '.tabs'], ['missions', '#/missions', 'table'],
+    ['events', '#/events', 'table'], ['leaderboard', '#/leaderboard', 'table'], ['audit', '#/audit', 'table'], ['guilds', '#/guilds', '.card']];
+  for (const [n, h, sel] of shots) { await a.goto(BASE + '/admin/' + h); await a.waitForSelector(sel); await a.waitForTimeout(400); await a.screenshot({ path: `screenshots/admin_${n}.png`, fullPage: n !== 'users' }); log('admin screenshot', n); }
+  await a.goto(BASE + `/admin/#/users/${uid}`); await a.waitForSelector('.tabs'); await a.click('.tabs button[data-t="1"]'); await a.waitForTimeout(300); await a.screenshot({ path: 'screenshots/admin_user_ledger.png', fullPage: true });
+  await a.click('[data-x="grant"]'); await a.waitForTimeout(300); await a.screenshot({ path: 'screenshots/admin_grant_modal.png' });
+  // broadcast an announcement and see it in the game
+  await a.goto(BASE + '/admin/#/events'); await a.waitForSelector('#add-an'); await a.click('#add-an');
+  await a.fill('[name=title]', 'Server maintenance Sunday'); await a.fill('[name=body]', 'The colony servers update at 10:00 UTC. Your progress is saved in the cloud.');
+  await a.click('#modal-card button[type=submit]'); await a.waitForTimeout(600);
+  await p.reload(); await p.waitForSelector('#splash.ready'); await p.click('#play', { force: true });
+  await p.waitForSelector('.mcc-note', { timeout: 10000 }); await p.waitForTimeout(700); await p.screenshot({ path: 'screenshots/cloud_announcement.png' });
+  log('announcement shown in game');
+  // live leaderboard in the Community panel
+  await p.evaluate(() => document.querySelectorAll('.mcc-note button').forEach(b => b.click()));
+  await p.waitForFunction(() => !!window.__mccCloud.board, null, { timeout: 10000 });
+  await p.evaluate(() => document.querySelector('[data-nav="community"]')?.click()); await p.waitForTimeout(800);
+  const lbText = await p.evaluate(() => document.querySelector('.lb')?.textContent || ''); assert.ok(lbText.includes('SatoshiMars') || lbText.includes('Nova'), 'live leaderboard shows real players');
+  await p.screenshot({ path: 'screenshots/cloud_leaderboard.png' }); log('live leaderboard shown in Community panel');
+  if (errs.length) { console.log(errs.join('\n')); throw new Error('page errors'); }
+  console.log('\ncloud e2e passed');
+} catch (e) { failed = true; console.error('\nFAILED:', e); }
+finally {
+  await b.close(); srv.close(); await pool?.end();
+  await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {}); await root.end();
+  process.exitCode = failed ? 1 : 0;
+}
