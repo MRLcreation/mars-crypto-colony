@@ -23,6 +23,7 @@ try {
   p.on('pageerror', e => errs.push('pageerror: ' + e.message));
   await p.goto(BASE + '/?debug=1'); await p.waitForSelector('#splash.ready', { timeout: 20000 });
   await p.click('#play', { force: true }); await p.waitForTimeout(1500);
+  await p.evaluate(() => { document.querySelector('[data-a="tut-skip"]')?.click(); window.__mcc?.guide?.skip?.(); }); await p.waitForTimeout(400);
   const cloud = () => p.evaluate(() => ({ online: window.__mccCloud.online, uid: window.__mccCloud.uid, version: window.__mccCloud.version }));
   assert.ok((await cloud()).online, 'client sees the backend'); const uid = (await cloud()).uid; assert.ok(uid > 0, 'signed in (device account)');
   // plant wheat on the first plot like a player would

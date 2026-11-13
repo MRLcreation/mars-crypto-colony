@@ -18,6 +18,7 @@ const S = (f) => p.evaluate(f);
 await p.goto(URL + '?debug=1'); await p.waitForSelector('#splash.ready', { timeout: 20000 }); await p.waitForTimeout(700);
 await shot('01_splash', 'splash');
 await p.click('#play', { force: true }); await p.waitForTimeout(1400); await shot('02_colony');
+await p.evaluate(() => { document.querySelector('[data-a="tut-skip"]')?.click(); window.__mcc?.guide?.skip?.(); }); await p.waitForTimeout(400);
 // plant
 await tapObj('plot', 0); await shot('03_plant_panel');
 await click('button.seed[data-c="wheat"]'); await p.waitForTimeout(400);
