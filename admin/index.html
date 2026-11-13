@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Mars Crypto Colony · Admin</title>
+  <link rel="icon" href="/assets/token.webp">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body>
+  <div id="login" class="login hidden">
+    <form id="login-form" class="login-card" autocomplete="on">
+      <img src="/assets/token.webp" alt="" class="login-logo">
+      <h1>Mars Crypto Colony</h1>
+      <p class="muted">Admin control center</p>
+      <label>Username<input name="username" autocomplete="username" required></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+      <button class="btn primary wide" type="submit">Sign in</button>
+      <p id="login-err" class="err"></p>
+    </form>
+  </div>
+  <div id="app" class="app hidden">
+    <aside class="side">
+      <div class="brand"><img src="/assets/token.webp" alt=""><div><b>MARS COLONY</b><small>Admin</small></div></div>
+      <nav id="nav">
+        <a href="#/dashboard" data-r="dashboard"><img src="/assets/i_city.webp" alt="">Dashboard</a>
+        <a href="#/users" data-r="users"><img src="/assets/i_colonist.webp" alt="">Players</a>
+        <a href="#/topups" data-r="topups"><img src="/assets/usdt.webp" alt="">Top-ups<span id="nav-pending" class="pill hidden"></span></a>
+        <a href="#/missions" data-r="missions"><img src="/assets/i_target.webp" alt="">Missions</a>
+        <a href="#/events" data-r="events"><img src="/assets/i_party.webp" alt="">Events &amp; broadcast</a>
+        <a href="#/leaderboard" data-r="leaderboard"><img src="/assets/i_trophy.webp" alt="">Leaderboard</a>
+        <a href="#/guilds" data-r="guilds"><img src="/assets/i_shield.webp" alt="">Guilds</a>
+        <a href="#/audit" data-r="audit"><img src="/assets/i_log.webp" alt="">Audit log</a>
+      </nav>
+      <div class="side-foot"><span id="who"></span><button id="logout" class="btn ghost sm">Sign out</button></div>
+    </aside>
+    <main id="main"><div class="loading">Loading…</div></main>
+  </div>
+  <div id="modal" class="modal hidden"><div class="modal-card" id="modal-card"></div></div>
+  <div id="toasts"></div>
+  <script type="module" src="admin.js"></script>
+</body>
+</html>
