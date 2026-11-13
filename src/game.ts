@@ -1,8 +1,8 @@
-import { inMap, MAP_MIN, MAP_MAX, A, BUILDINGS, BUILD_ORDER, CATALOG, CROPS, GUILDS, DEMO_NAMES, ITEMS, ItemKey, LEVELS, LEVEL_XP, MARKET_TABS, MAX_LEVEL, RARITY_COLORS, REGIONS, regionOf, CatItem } from './data';
+import { ZONES, zoneOf, inMap, MAP_MIN, MAP_MAX, A, BUILDINGS, BUILD_ORDER, CATALOG, CROPS, GUILDS, DEMO_NAMES, ITEMS, ItemKey, LEVELS, LEVEL_XP, MARKET_TABS, MAX_LEVEL, RARITY_COLORS, REGIONS, regionOf, CatItem } from './data';
 import { S, save, on, emit, now, DEBUG, TIME_SCALE, Obj, addCoins, addMars, addXp, addItem, canStore, storageCap, storageUsed, population, count, colonyValue,
   hasItems, takeItems, missing, fillOrders, fmt, fmtTime, cropTimeMs, factorySpeed, deliveryMul, miningRate, effect, ensureDaily, bump, DAILY, isOwned, regionUnlocked,
-  isRoad, onDeed, xpForCur, xpForNext, resetSave, makeOrder, Tx } from './state';
-import { W, iso, objCenter, objAt, floatText, sparks, ring, dustPuff, launchDrone, confettiBurst, focusOn, placementValid, syncAgents, w2s, s2tile } from './world';
+  isRoad, isRevealed, onDeed, xpForCur, xpForNext, resetSave, makeOrder, Tx } from './state';
+import { W, iso, objCenter, objAt, floatText, sparks, ring, dustPuff, launchDrone, confettiBurst, focusOn, placementValid, syncAgents, w2s, s2tile, startReveal, reveal } from './world';
 import { WAL, connect, disconnect, hasWallet, refreshBalance, switchNetwork, payUsdt, shortAddr, treasuryOk, walletName, explorerTx } from './wallet';
 import { NETWORKS, TOPUP_PACKAGES, netByKey, TREASURY_ADDRESS, TON_TREASURY_ADDRESS, tgAppLink, tgConfigured } from './config';
 import { inTelegram, tgUser, showBack, hideBack, shareLink, openLink } from './telegram';
@@ -48,7 +48,6 @@ export function buildHud() {
     ${DEBUG ? '<button class="round dbg" data-a="debug" title="Debug">' + ic('i_bug', 'ic r') + '</button>' : ''}`;
   $('#nav').innerHTML = [['colony', 'i_home', 'Colony'], ['market', 'i_gem', 'Market'], ['missions', 'i_target', 'Missions'], ['wallet', 'i_wallet', 'Wallet'], ['community', 'i_trophy', 'Community']]
     .map(([k, e, l]) => `<button data-a="${k}" data-nav="${k}">${ic(e, 'ic e')}<span>${l}</span><i class="dot" id="dot-${k}"></i></button>`).join('');
-  $('#quick').innerHTML = `<button class="round q" data-a="harvest-all" title="Harvest & collect everything ready">${ic('i_basket', 'ic r')}</button><button class="round q" data-a="plant-all-q" title="Plant all empty plots (long-press: change crop)">${ic('i_sprout', 'ic r')}</button>`;
   $('#buildBtn').innerHTML = `${ic('i_hammer', 'ic hammer')}<span>Build</span>`;
   updateHud();
 }
@@ -113,7 +112,8 @@ const objScreen = (o: Obj) => { const c = objCenter(o); return w2s(c.x, c.y - 40
 // =============================== world interactions ===============================
 on('tapObj', (o: Obj, viaBubble: boolean) => { sfx('tap'); poke(o); if (TOOL.kind && TOOL.anchor !== o) hideTool(); handleObj(o, viaBubble); });
 on('tapTile', (i: number, j: number) => {
-  W.sel = null; if (!inMap(i, j)) return; const r = regionOf(i, j);
+  W.sel = null; if (!inMap(i, j)) { toast('Uncharted wilderness beyond the colony map', 'lock'); return; } const r = regionOf(i, j);
+  if (!isRevealed(i, j)) { const z = ZONES[zoneOf(i, j)]; toast(`${z.name} is hidden in the dust. Reveals at level ${z.level}`, 'lock'); sfx('error'); return; }
   if (!regionUnlocked(r)) { toast(`${REGIONS[r].name} unlocks at level ${REGIONS[r].level}`, 'lock'); sfx('error'); return; }
   if (isRoad(i, j)) return;
   if (!isOwned(i, j)) { landPrompt(i, j); return; }
@@ -126,9 +126,9 @@ function handleObj(o: Obj, viaBubble: boolean) {
   if (o.t === 'plot') {
     // Empty field: replant instantly with the remembered crop (first time: pick a crop once).
     // Empty: plant this plot with the remembered crop and offer the seed bag to swipe over more plots (tap the bag = plant the whole field).
-    if (!o.crop) { if (S.lastSeed && S.level >= CROPS[S.lastSeed].level && S.tutorial !== 0) { if (plantPlot(o, S.lastSeed)) { save(); updateQuick(); } showTool('seed', o); return; } W.sel = o; openPanel_('plant', o); return; }
+    if (!o.crop) { if (S.lastSeed && S.level >= CROPS[S.lastSeed].level && S.tutorial !== 0) { if (plantPlot(o, S.lastSeed)) { save(); } showTool('seed', o); return; } W.sel = o; openPanel_('plant', o); return; }
     // Ripe: harvest it and show the sickle; drag it across plots to harvest them, or tap it to harvest everything ripe.
-    if (t >= (o.plantedAt || 0) + (o.growMs || 0)) { if (harvestPlot(o)) { save(); updateQuick(); } showTool('sickle', o); return; }
+    if (t >= (o.plantedAt || 0) + (o.growMs || 0)) { if (harvestPlot(o)) { save(); } showTool('sickle', o); return; }
     W.sel = o; toast(`${ITEMS[CROPS[o.crop].item].name} ready in ${fmtTime((o.plantedAt || 0) + (o.growMs || 0) - t)}`); return;
   }
   W.sel = o;
@@ -165,7 +165,7 @@ function harvestWave(first: Obj) {
   const t = now(); const ready = byDist(S.objects.filter(o => isRipe(o, t)), first);
   let k = 0, any = false;
   for (const o of ready) { if (!harvestPlot(o, k * 110, any)) { if (any) toast('Need more storage! Build a Warehouse or deliver goods.', 'need'); break; } any = true; k++; }
-  if (any) { save(); updateQuick(); }
+  if (any) { save(); }
   return any;
 }
 const byDist = (list: Obj[], from: Obj) => { const c0 = objCenter(from); return list.sort((a, b) => { const A1 = objCenter(a), B1 = objCenter(b); return Math.hypot(A1.x - c0.x, A1.y - c0.y) - Math.hypot(B1.x - c0.x, B1.y - c0.y); }); };
@@ -192,28 +192,8 @@ function plantWave(plots: Obj[], crop: string, from?: Obj) {
   });
   addCoins(-cd.seed * n, n > 1 ? `Planted ${n} ${ITEMS[cd.item].name}` : undefined);
   toast(n < list.length ? `Planted ${n} of ${list.length} plots — need more coins for the rest` : `Planted ${n} ${ITEMS[cd.item].name} plot${n > 1 ? 's' : ''}`, n < list.length ? 'need' : 'plant');
-  if (S.tutorial === 0) tutNext(); save(); updateQuick();
+  if (S.tutorial === 0) tutNext(); save();
   return n;
-}
-/** Quick actions (round buttons above Build): plant all empty plots / harvest + collect everything ready. */
-function plantAll() {
-  const empties = S.objects.filter(o => o.t === 'plot' && !o.crop);
-  if (!empties.length) { toast('All plots are planted'); return; }
-  if (!S.lastSeed) { openPanel_('plant', null); return; }
-  const hq = S.objects.find(o => o.t === 'hq'); plantWave(empties, S.lastSeed, hq);
-}
-function harvestAll() {
-  const t = now(); let did = false;
-  const ripe = S.objects.find(o => o.t === 'plot' && o.crop && o.plantedAt && t >= o.plantedAt + (o.growMs || 0)); if (ripe) did = harvestWave(ripe) || did;
-  const pen = S.objects.find(o => o.t === 'pen' && o.milkAt && t >= o.milkAt); if (pen) did = collectAllMilk(pen) || did;
-  const fac = S.objects.find(o => o.queue && o.queue.some(q => q.endAt <= t)); if (fac) did = collectAllFactories(fac) || did;
-  if (!did) toast('Nothing is ready yet');
-}
-export function updateQuick() {
-  const t = now(); const el = document.getElementById('quick'); if (!el) return;
-  const ready = S.objects.some(o => (o.t === 'plot' && o.crop && o.plantedAt && t >= o.plantedAt + (o.growMs || 0)) || (o.t === 'pen' && o.milkAt && t >= o.milkAt) || (o.queue && o.queue.some(q => q.endAt <= t)));
-  const empty = S.objects.some(o => o.t === 'plot' && !o.crop);
-  el.querySelector('[data-a="harvest-all"]')?.classList.toggle('hot', ready); el.querySelector('[data-a="plant-all-q"]')?.classList.toggle('hot', empty);
 }
 function plant(o: Obj, crop: string) {
   const cd = CROPS[crop]; if (S.level < cd.level || o.crop) return;
@@ -251,7 +231,7 @@ function collectAllMilk(first: Obj) {
 function collectAllFactories(first: Obj) {
   const t = now(); const facs = byDist(S.objects.filter(o => o.queue && o.queue.some(q => q.endAt <= t)), first); let n = 0;
   for (const o of facs) { if (!collectFactory(o, n * 140)) break; n++; }
-  updateQuick(); return n > 0;
+  return n > 0;
 }
 function feedGoats(o: Obj, delay = 0) {
   let cost: Partial<Record<ItemKey, number>> | null = null;
@@ -263,7 +243,7 @@ function feedGoats(o: Obj, delay = 0) {
 function collectMilk(o: Obj, delay = 0) {
   if (!canStore(2)) { toast('Need more storage!', 'need'); sfx('error'); return false; }
   addItem('milk', 2); o.fedAt = undefined; o.milkAt = undefined; S.stats.milk++; bump('milk'); addXp(4);
-  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, '+2', '#fff'); const s = objScreen(o); flyIcons('milk', s.x, s.y, '#h-store-pill', 2); sfx('harvest'); }, delay); save(); updateQuick();
+  setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 60, '+2', '#fff'); const s = objScreen(o); flyIcons('milk', s.x, s.y, '#h-store-pill', 2); sfx('harvest'); }, delay); save();
   return true;
 }
 const qSlots = () => 3 + (S.level >= 8 ? 1 : 0);
@@ -280,7 +260,7 @@ function collectFactory(o: Obj, delay = 0) {
   if (!n) { if (done) { toast('Need more storage!', 'need'); sfx('error'); } return false; }
   o.queue!.splice(0, n); addItem(r.out, n * r.outQty); S.stats.produced += n; bump('produce', n); addXp(r.xp * n);
   setTimeout(() => { const c = objCenter(o); floatText(c.x, c.y - 80, `+${n * r.outQty}`, '#fff'); sparks(c.x, c.y - 60, 12); const s = objScreen(o); flyIcons(ITEMS[r.out].icon, s.x, s.y, '#h-store-pill', Math.min(5, n + 1)); sfx('harvest'); }, delay);
-  save(); if (openPanel === 'factory') renderPanel(); updateQuick();
+  save(); if (openPanel === 'factory') renderPanel();
   return true;
 }
 function collectMining(o: Obj) {
@@ -385,7 +365,7 @@ const PANELS = {
       <div class="seed-row">${Object.entries(CROPS).map(([k, c]) => {
       const lock = S.level < c.level; return `<button class="seed ${lock ? 'locked' : ''} ${S.lastSeed === k ? 'on' : ''}" ${lock ? 'disabled' : `data-a="plant" data-c="${k}" data-o="${o ? o.id : 'all'}"`}>
       ${ic(k, 'ic xl')}<b>${ITEMS[c.item].name}</b><small>${lock ? ic('i_lock', 'ic sm') + ' Level ' + c.level : `${ic('i_timer', 'ic sm')} ${fmtTime(cropTimeMs(k, o ? onDeed(o.x, o.y) : false))} · +${c.yield}`}</small><span class="price">${cur('coins', c.seed)}${n > 1 && !lock ? ` ×${n}` : ''}</span></button>`; }).join('')}</div>
-      ${o && all.length > n ? `<p class="muted tiny">Tip: the ${ic('i_sprout', 'ic sm')} button above Build plants all ${all.length} empty plots.</p>` : ''}`;
+      <p class="muted tiny">Tip: next time just tap an empty field, or drag the seed bag across plots.</p>`;
   },
   factory(o: Obj) {
     const b = BUILDINGS[o.t], r = b.recipe!; const t = now(); const done = o.queue!.filter(q => q.endAt <= t).length;
@@ -700,10 +680,6 @@ document.addEventListener('click', async e => {
     case 'plant': { closePanel(); if (d.o === 'all') plantAllEmpty(d.c!); else { const o = obj(d.o); plantWave(fieldEmpties(o), d.c!, o); if (S.tutorial !== 0) showTool('seed', o); } break; }
     case 'build-locked': { const lv = Number(d.lv); if (S.level < lv) { toast(`Unlocks at level ${lv}`, 'lock'); sfx('error'); } else toast('Maximum number already built', 'need'); break; }
     case 'tool-swap': { const a = TOOL.anchor; hideTool(); openPanel_('plant', a); break; }
-    case 'plant-all-q': plantAll(); break;
-    case 'harvest-all': harvestAll(); break;
-    case 'crop-pick': openPanel_('plant', null); break;
-    case 'plant-all': plantAllEmpty(d.c!); break;
     case 'job': startJob(obj(d.o)); break;
     case 'collect': collectFactory(obj(d.o)); break;
     case 'mine': collectMining(obj(d.o)); renderPanel(); break;
@@ -824,7 +800,7 @@ function debugAct(k: string) {
 }
 function findSpot(n: number): [number, number] | null {
   for (let r = 0; r < 9; r++) for (let i = 9 - r; i <= 9 + r; i++) for (let j = 9 - r; j <= 9 + r; j++) {
-    let ok = true; for (let a = 0; a < n && ok; a++) for (let b = 0; b < n; b++) { const x = i + a, y = j + b; if (!inMap(x, y) || isRoad(x, y) || objAt(x, y) || !regionUnlocked(regionOf(x, y))) { ok = false; break; } }
+    let ok = true; for (let a = 0; a < n && ok; a++) for (let b = 0; b < n; b++) { const x = i + a, y = j + b; if (!inMap(x, y) || !isRevealed(x, y) || isRoad(x, y) || objAt(x, y) || !regionUnlocked(regionOf(x, y))) { ok = false; break; } }
     if (ok) { for (let a = 0; a < n; a++) for (let b = 0; b < n; b++) { const kk = (i + a) + ',' + (j + b); if (!S.owned.includes(kk)) S.owned.push(kk); } return [i, j]; } }
   return null;
 }
@@ -865,8 +841,8 @@ function setupTool() {
   const end = () => { if (!TOOL.drag) return; TOOL.drag = false; el.classList.remove('drag'); const a = TOOL.anchor;
     if (!TOOL.moved && a) { // tap on the tool = one-tap batch
       if (TOOL.kind === 'sickle') harvestWave(a); else if (TOOL.kind === 'seed') plantWave(fieldEmpties(a), TOOL.crop, a);
-      hideTool(); save(); updateQuick(); return; }
-    if (TOOL.n) { save(); updateQuick(); if (TOOL.n > 2) toast(TOOL.kind === 'sickle' ? `Harvested ${TOOL.n} plots` : `Planted ${TOOL.n} plots`, TOOL.kind === 'sickle' ? 'info' : 'plant'); }
+      hideTool(); save(); return; }
+    if (TOOL.n) { save(); if (TOOL.n > 2) toast(TOOL.kind === 'sickle' ? `Harvested ${TOOL.n} plots` : `Planted ${TOOL.n} plots`, TOOL.kind === 'sickle' ? 'info' : 'plant'); }
     TOOL.idle = performance.now(); if (TOOL.kind === 'sickle' && !S.objects.some(o => isRipe(o))) hideTool(); if (TOOL.kind === 'seed' && !S.objects.some(o => o.t === 'plot' && !o.crop)) hideTool(); };
   el.addEventListener('pointerup', end); el.addEventListener('pointercancel', end);
 }
@@ -903,8 +879,16 @@ function tutNext() {
 }
 
 // =============================== ticking ===============================
+/** Level-ups reveal the next map zone: fog clears with a camera glide and a region banner. */
+function checkReveal() {
+  if ((S.revealed || 1) >= S.level || reveal.zone >= 0 || W.place) return;
+  if (!document.body.classList.contains('playing') || document.body.classList.contains('cinematic') || $('#sheet').classList.contains('show')) return;
+  const lv = (S.revealed || 1) + 1; const zi = ZONES.findIndex(z => z.level === lv); if (zi < 0) { S.revealed = lv; return; }
+  hideTool(); startReveal(zi); sfx('whoosh'); save();
+  setTimeout(() => { const b = $('#banner'); b.innerHTML = `<small>New region revealed</small><b>${ZONES[zi].name}</b>`; b.classList.remove('show'); void b.offsetWidth; b.classList.add('show'); sfx('fanfare'); }, 1300);
+}
 export function tick() {
-  checkListings(); updateQuick();
+  checkListings(); checkReveal();
   document.querySelectorAll('.cd').forEach(e => { const t = Number((e as HTMLElement).dataset.to); e.textContent = fmtTime(t - now()); });
   if (openPanel === 'factory' || openPanel === 'info') renderPanel();
   if (openPanel === 'missions' && panelTab === 'deliveries' && S.orders.some(o => o.readyAt > now() - 1500)) renderPanel();

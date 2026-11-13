@@ -1,5 +1,5 @@
 import { tgUser, inTelegram, cloudSave } from './telegram';
-import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP, MAP_MIN, MAP_MAX } from './data';
+import { BUILDINGS, CROPS, ITEMS, ItemKey, LEVEL_XP, MAX_LEVEL, LEVELS, CATALOG, REGIONS, regionOf, MAP, MAP_MIN, MAP_MAX, ZONES, zoneOf } from './data';
 
 export const DEBUG = new URLSearchParams(location.search).has('debug');
 export const TIME_SCALE = DEBUG ? 8 : 1; // debug: timers run 8x faster
@@ -27,6 +27,8 @@ export interface State {
   tutorial: number; sound: boolean; guild: string | null; guildChest: number; guildDonated: number;
   refCode: string; refClaimed: Record<string, boolean>; invites: number; season: number;
   deeds: { x: number; y: number; cat: string }[];
+  /** highest level whose map zone has been revealed (fog cleared) */
+  revealed?: number;
   lastSeed?: string; boughtListings?: string[]; guildName?: string; chestClaimed?: boolean; seasonClaimed?: number[];
   shuttle: boolean; startedAt: number; levelStartAt: number; seenLevel: number;
   savedAt?: number; tgId?: number;
@@ -40,7 +42,7 @@ export function freshState(): State {
     items: { wheat: 0, corn: 0, carrot: 0, milk: 0, bread: 0, cheese: 0, juice: 0 },
     objects: [], owned, nextId: 1, orders: [], daily: { date: '', prog: {}, claimed: {} },
     stats: { harvested: 0, deliveries: 0, produced: 0, milk: 0, earned: 0 }, inv: [], sold: {},
-    txs: [], credited: {}, netKey: inTelegram ? 'ton' : 'bsc', tutorial: 0, sound: true, guild: null, guildChest: 0, guildDonated: 0,
+    txs: [], credited: {}, netKey: inTelegram ? 'ton' : 'bsc', tutorial: 0, revealed: 1, sound: true, guild: null, guildChest: 0, guildDonated: 0,
     refCode: tgUser ? 'ref_' + tgUser.id : 'MRL-' + Math.random().toString(36).slice(2, 7).toUpperCase(), refClaimed: {}, invites: 0, season: 0,
     deeds: [], shuttle: false, startedAt: now(), levelStartAt: now(), seenLevel: 1,
   };
@@ -56,7 +58,7 @@ export let S: State = load();
 function load(): State {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
-    if (raw) { const d = JSON.parse(raw); if (d && d.v === 1) return Object.assign(freshState(), d); }
+    if (raw) { const d = JSON.parse(raw); if (d && d.v === 1) { if (d.revealed == null) d.revealed = d.level || 1; return Object.assign(freshState(), d); } }
   } catch (e) { console.warn('save load failed', e); }
   return freshState();
 }
@@ -66,7 +68,9 @@ export function save() {
   cloudSave(json); // Telegram CloudStorage sync (no-op outside Telegram)
 }
 /** Replace the in-memory save (used when Telegram CloudStorage holds a newer save than this device). */
-export function replaceState(d: any) { if (d && d.v === 1) { S = Object.assign(freshState(), d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
+export function replaceState(d: any) { if (d && d.v === 1) { if (d.revealed == null) d.revealed = d.level || 1; S = Object.assign(freshState(), d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
+/** Fog-of-war zones: tile is revealed once its zone level <= S.revealed */
+export const isRevealed = (i: number, j: number) => { const z = zoneOf(i, j); return z >= 0 && ZONES[z].level <= (S.revealed || 1); };
 export function resetSave() { localStorage.removeItem(SAVE_KEY); S = freshState(); save(); location.reload(); }
 
 // ---------- tiny event bus ----------

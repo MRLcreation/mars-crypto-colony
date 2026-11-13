@@ -1,6 +1,6 @@
 // Isometric canvas world renderer + input. Pure Canvas2D, no engine.
-import { A, BUILDINGS, CROPS, MAP, MAP_MIN, MAP_MAX, inMap, REGIONS, regionOf } from './data';
-import { S, Obj, isOwned, isRoad, regionUnlocked, onDeed, now, emit, population, count, miningRate, TIME_SCALE } from './state';
+import { A, BUILDINGS, CROPS, MAP_MIN, MAP_MAX, inMap, REGIONS, regionOf, ZONES, zoneOf } from './data';
+import { isRevealed, S, Obj, isOwned, isRoad, regionUnlocked, onDeed, now, emit, population, count, miningRate, TIME_SCALE } from './state';
 
 export const TW = 128, TH = 64;
 const imgs: Record<string, HTMLImageElement> = {};
@@ -13,8 +13,8 @@ export function loadImages(names: string[], prog: (p: number) => void) {
   })));
 }
 
-interface Agent { sp: string; i: number; j: number; fi: number; fj: number; ti: number; tj: number; t: number; speed: number; w: number; flip: boolean; bob: number }
-interface Fx { kind: 'text' | 'spark' | 'smoke' | 'ring'; x: number; y: number; vx: number; vy: number; life: number; max: number; text?: string; color?: string; size?: number }
+interface Agent { sp: string; kind: 'walk' | 'robot' | 'rover'; x: number; y: number; vx: number; vy: number; path: [number, number][]; idle: number; phase: number; face: number; turn: number; w: number; speed: number; lift: number }
+interface Fx { kind: 'text' | 'spark' | 'smoke' | 'ring' | 'dust'; x: number; y: number; vx: number; vy: number; life: number; max: number; text?: string; color?: string; size?: number }
 interface Drone { x: number; y: number; t: number; mode: 'ambient' | 'deliver'; phase: number; sx: number; sy: number; tx: number; ty: number; cargo?: boolean; cb?: () => void }
 
 export const W = {
@@ -37,8 +37,6 @@ export const W = {
 // ---------- seeded terrain (same world every load) ----------
 function mulberry(a: number) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const rnd = mulberry(20261113);
-const NI = (i: number, j: number) => (i - MAP_MIN) * MAP + (j - MAP_MIN);
-const noise: number[] = []; for (let k = 0; k < MAP * MAP; k++) noise.push(rnd());
 const lattice: number[] = []; for (let k = 0; k < 400; k++) lattice.push(rnd());
 const lat = (x: number, y: number) => lattice[(((x * 31 + y * 17) % 400) + 400) % 400];
 /** smooth value noise for dunes / large-scale tone variation */
@@ -47,27 +45,59 @@ function vnoise(x: number, y: number) {
   const a = lat(xi, yi), b = lat(xi + 1, yi), c = lat(xi, yi + 1), d = lat(xi + 1, yi + 1);
   return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
 }
-const tone: number[] = []; for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) tone.push(vnoise(i / 4.5, j / 4.5) * 0.65 + vnoise(i / 1.7 + 40, j / 1.7) * 0.35);
-/** Valles Canyon: a winding canyon floor through the west region */
-export function isCanyon(i: number, j: number) { if (regionOf(i, j) !== 2) return false; const c = -6 + Math.sin(j * 0.32) * 1.6; return Math.abs(i - c) < 1.3 && j > 8; }
+/** Endless ground: the 36x36 playable map is surrounded by a wide ring of non-interactive filler terrain (same generator, fogged with distance). */
+export const FILL = 28; const G0 = MAP_MIN - FILL, G1 = MAP_MAX + FILL;
+const hash2 = (i: number, j: number) => { let h = Math.imul(i * 374761393 + j * 668265263, 1274126177) ^ 0x9e3779b9; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+const toneAt = (i: number, j: number) => vnoise(i / 5.5, j / 5.5) * 0.6 + vnoise(i / 2.2 + 40, j / 2.2) * 0.4;
+/** Valles Canyon: a winding canyon floor through the west region (continues into the filler) */
+export function isCanyon(i: number, j: number) { if (regionOf(i, j) !== 2) return false; const c = -6 + Math.sin(j * 0.32) * 1.6 - Math.max(0, j - 27) * 0.4; return Math.abs(i - c) < 1.3 && j > 8; }
+const PAL = [[212, 100, 59], [168, 64, 45], [223, 129, 72], [226, 219, 223]];
+const HAZE = [196, 128, 98];
+/** blended base colour: averages the region palette over a 5x5 neighbourhood so regions fade into each other (no hard seams) */
+const colCache = new Map<number, number[]>();
+function baseCol(i: number, j: number) {
+  const key = (i + 500) * 2000 + (j + 500); let c = colCache.get(key); if (c) return c;
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let a = -3; a <= 3; a++) for (let d = -3; d <= 3; d++) { const wgt = 4 - Math.max(Math.abs(a), Math.abs(d)); const p = PAL[regionOf(i + a, j + d)]; r += p[0] * wgt; g += p[1] * wgt; b += p[2] * wgt; n += wgt; }
+  c = [r / n, g / n, b / n]; colCache.set(key, c); return c;
+}
+const lockCache = new Map<number, number>(); let lockLvl = -1;
+function lockAt(i: number, j: number) {
+  if (lockLvl !== S.level) { lockCache.clear(); lockLvl = S.level; }
+  const key = (i + 500) * 2000 + (j + 500); let v = lockCache.get(key); if (v != null) return v; v = 0;
+  for (let a = -2; a <= 2; a++) for (let d = -2; d <= 2; d++) if (!regionUnlocked(regionOf(i + a, j + d))) v += 1 / 25;
+  lockCache.set(key, v); return v;
+}
+/** 0 inside the playable map, rising to ~1 deep in the filler */
+const outDist = (i: number, j: number) => Math.max(MAP_MIN - i, i - MAP_MAX + 1, MAP_MIN - j, j - MAP_MAX + 1, 0);
+const fogAt = (i: number, j: number) => Math.min(0.5, outDist(i, j) / 22);
+const roadAt = (i: number, j: number) => inMap(i, j) ? isRoad(i, j) : (i === 9 || j === 9);
+// big ground craters (drawn flat, in scale: several tiles across)
 const craters: { i: number; j: number; r: number }[] = [];
-for (let k = 0; k < 70; k++) craters.push({ i: MAP_MIN + rnd() * MAP, j: MAP_MIN + rnd() * MAP, r: 8 + rnd() * 26 });
-interface Deco { i: number; j: number; sp: string; w: number; flip: boolean }
-const DECO_SETS: [string, number, number][][] = [ // [sprite, width in tiles, weight]
-  [['t_boulders', 0.9, 5], ['t_crater_s', 1.0, 4], ['t_dune', 1.4, 4], ['t_cliff', 1.3, 1.5], ['t_crystal', 0.8, 1], ['t_probe', 1.3, 0.35], ['t_beacon', 0.55, 0.5]],
-  [['t_lava', 1.2, 4], ['t_mesa', 2.2, 2], ['t_cliff', 1.5, 3], ['t_crater', 2.4, 1.6], ['t_spire', 1.0, 1.5], ['t_boulders', 0.9, 3], ['t_crystal', 0.8, 1]],
-  [['t_layers', 1.6, 4], ['t_spire', 1.1, 3], ['t_mesa', 2.0, 2], ['t_shrub', 0.8, 1.5], ['t_purple', 0.8, 1.2], ['t_dune', 1.4, 2], ['t_boulders', 0.9, 2]],
-  [['t_ice', 1.2, 4], ['t_icespike', 1.0, 3], ['t_snow', 1.1, 4], ['t_crystal', 0.8, 1.5], ['t_crater_s', 1.0, 1]],
+for (let k = 0; k < 90; k++) { const i = G0 + rnd() * (G1 - G0), j = G0 + rnd() * (G1 - G0), r = 70 + rnd() * 190; if (i > 0 && i < 18 && j > 0 && j < 18 && r > 120) continue; craters.push({ i, j, r }); }
+interface Deco { i: number; j: number; sp: string; w: number; flip: boolean; big: boolean }
+// [sprite, width in tiles, weight] — big landforms are several tiles wide; small props stay rare
+const DECO_SETS: [string, number, number][][] = [
+  [['t_boulders', 1.2, 4], ['t_crater', 3.2, 2], ['t_dune', 2.6, 3], ['t_cliff', 2.2, 1.5], ['t_mesa', 3.6, 1.2], ['t_crystal', 1.0, 0.8], ['t_probe', 1.5, 0.25]],
+  [['t_lava', 2.0, 3], ['t_mesa', 4.0, 2.5], ['t_cliff', 2.6, 2.5], ['t_crater', 3.6, 2], ['t_spire', 1.8, 1.2], ['t_boulders', 1.3, 2]],
+  [['t_layers', 3.0, 3], ['t_spire', 2.0, 2.5], ['t_mesa', 3.8, 2.5], ['t_dune', 2.6, 1.5], ['t_purple', 1.1, 0.8], ['t_shrub', 1.0, 0.8]],
+  [['t_ice', 2.2, 3], ['t_icespike', 1.8, 2.5], ['t_snow', 2.0, 3], ['t_crystal', 1.1, 1], ['t_crater_s', 2.0, 1]],
 ];
 export const DECO_SPRITES = [...new Set(DECO_SETS.flat().map(d => d[0]))].concat(['t_devil']);
-const decos: Deco[] = [];
-for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) {
-  const r = regionOf(i, j); const core = i >= 2 && i <= 16 && j >= 2 && j <= 16; const roll = rnd();
-  const dens = core ? 0.035 : r === 0 ? 0.1 : 0.17; if (roll > dens || i === 9 || j === 9 || isCanyon(i, j)) continue;
-  const set = DECO_SETS[r]; let tot = set.reduce((a, d) => a + d[2], 0), x = rnd() * tot; let pick = set[0];
+const decos: Deco[] = []; const taken = new Set<number>();
+for (let i = G0; i < G1; i++) for (let j = G0; j < G1; j++) {
+  const r = regionOf(i, j); const core = i >= -2 && i <= 20 && j >= -2 && j <= 20; const near = i >= 3 && i <= 15 && j >= 3 && j <= 15;
+  const roll = hash2(i, j); const dens = near ? 0.012 : core ? 0.028 : 0.05;
+  if (roll > dens || i === 9 || j === 9 || isCanyon(i, j)) continue;
+  const set = DECO_SETS[r]; const tot = set.reduce((a, d) => a + d[2], 0); let x = hash2(j + 77, i - 31) * tot; let pick = set[0];
   for (const d of set) { x -= d[2]; if (x <= 0) { pick = d; break; } }
-  if (core && pick[1] > 1.2) continue;
-  decos.push({ i, j, sp: pick[0], w: pick[1] * (0.85 + rnd() * 0.3), flip: rnd() < 0.5 });
+  let w = pick[1] * (0.85 + hash2(i * 3, j * 5) * 0.3); const big = w > 1.9;
+  if (big && (near || (core && inMap(i, j)))) { if (near) continue; w = Math.min(w, 2.2); }
+  // keep big landforms apart so they read as features, not clutter
+  const R = Math.ceil(big ? w * 0.9 : 1); let clash = false;
+  for (let a = -R; a <= R && !clash; a++) for (let b = -R; b <= R; b++) if (taken.has((i + a + 500) * 2000 + (j + b + 500))) { clash = true; break; }
+  if (clash) continue; taken.add((i + 500) * 2000 + (j + 500));
+  decos.push({ i, j, sp: pick[0], w, flip: hash2(i + 9, j + 13) < 0.5, big });
 }
 const devils = [0, 1, 2].map(k => ({ i: MAP_MIN + 6 + k * 11, j: MAP_MIN + 4 + k * 9, a: rnd() * 6, s: 0.25 + rnd() * 0.2 }));
 const storm = { next: 45 + rnd() * 40, t: -1, dur: 16, k: 0 };
@@ -86,46 +116,86 @@ export function initWorld(canvas: HTMLCanvasElement) {
   W.canvas = canvas; W.ctx = canvas.getContext('2d')!;
   resize(); addEventListener('resize', resize);
   const c = iso(9, 9); W.cam.x = c.x; W.cam.y = c.y;
-  W.cam.z = Math.max(0.28, Math.min(1.6, Math.min(W.vw / 820, W.vh / 1000) * 1.05));
+  W.cam.z = clampZ(Math.min(W.vw / 820, W.vh / 1000) * 1.05);
   for (let k = 0; k < 40; k++) W.dust.push(newDust(true));
   syncAgents(); W.drones.push({ x: 0, y: 0, t: 0, mode: 'ambient', phase: 0, sx: 0, sy: 0, tx: 0, ty: 0 });
   setupInput(); setupEdge();
 }
-const clampZ = (z: number) => Math.max(0.18, Math.min(1.6, z));
+/** Zoom limits per viewport: never so far out that the world looks like a board-game tile (about 10 tiles across on a phone, 20 on a wide desktop). */
+export const zMin = () => W.vw / (TW * Math.max(10, Math.min(20, W.vw / 95)));
+const zMax = () => Math.max(1.7, zMin() * 2.6);
+const clampZ = (z: number) => Math.max(zMin(), Math.min(zMax(), z));
 function resize() {
   W.dpr = Math.min(devicePixelRatio || 1, 2); W.vw = innerWidth; W.vh = innerHeight;
   W.canvas.width = W.vw * W.dpr; W.canvas.height = W.vh * W.dpr;
   W.canvas.style.width = W.vw + 'px'; W.canvas.style.height = W.vh + 'px';
+  if (W.cam.z) W.cam.z = clampZ(W.cam.z);
 }
 function newDust(any = false) {
   return { x: any ? Math.random() * innerWidth : -10, y: Math.random() * innerHeight, vx: 8 + Math.random() * 22, vy: -3 + Math.random() * 6, r: 0.8 + Math.random() * 2.2, a: 0.15 + Math.random() * 0.35 };
 }
 
-// ---------- agents ----------
+// ---------- agents: suited colonists with walk cycles, pathing and low-gravity steps ----------
+const WALKERS = ['w_cmd', 'w_sci', 'w_eng'];
+export const WALK_FRAMES = WALKERS.flatMap(n => [0, 1, 2, 3].map(k => `${n}_${k}`));
 export function syncAgents() {
-  const want = ['hf_hero', 'colonist_sci', 'colonist_eng', 'rover'];
+  const want = ['w_cmd', 'w_sci', 'w_eng', 'rover'];
   const extra = Math.min(6, Math.floor(population() / 4));
-  for (let k = 0; k < extra; k++) want.push(['hf_hero', 'colonist_sci', 'colonist_eng', 'hf_robot'][k % 4]);
+  for (let k = 0; k < extra; k++) want.push(['w_cmd', 'w_sci', 'w_eng', 'hf_robot'][k % 4]);
   if (S.inv.some(i => i.assigned && i.cat.startsWith('r_'))) want.push('hf_robot', 'hf_robot');
   if (count('defense')) want.push('rover');
   while (W.agents.length < want.length) {
-    const sp = want[W.agents.length]; const onCol = Math.random() < 0.5; const k = 4 + Math.floor(Math.random() * 10);
-    const i = onCol ? 9 : k, j = onCol ? k : 9;
-    W.agents.push({ sp, i, j, fi: i, fj: j, ti: i, tj: j, t: 1, speed: sp === 'rover' ? 0.55 : 0.75 + Math.random() * 0.3, w: sp === 'rover' ? 0.5 : sp === 'hf_robot' ? 0.2 : 0.19, flip: false, bob: Math.random() * 6 });
+    const sp = want[W.agents.length]; const kind = sp === 'rover' ? 'rover' : sp === 'hf_robot' ? 'robot' : 'walk';
+    const k = 4 + Math.floor(Math.random() * 10); const onCol = Math.random() < 0.5; const i = onCol ? 9 : k, j = onCol ? k : 9;
+    W.agents.push({ sp, kind, x: i + 0.5, y: j + 0.5, vx: 0, vy: 0, path: [], idle: Math.random() * 2, phase: Math.random(), face: 1, turn: 1, lift: 0,
+      w: kind === 'rover' ? 0.5 : kind === 'robot' ? 0.2 : 0.22, speed: kind === 'rover' ? 1.1 : kind === 'robot' ? 0.75 : 0.8 + Math.random() * 0.25 });
   }
+}
+const walkable = (a: Agent, i: number, j: number) => inMap(i, j) && isRevealed(i, j) && (a.kind === 'rover' ? isRoad(i, j) : regionUnlocked(regionOf(i, j)) && !objAt(i, j));
+/** BFS over walkable tiles (8-way, no corner cutting past buildings) to a random destination near the colony */
+function planPath(a: Agent) {
+  const si = Math.floor(a.x), sj = Math.floor(a.y); let ti = 0, tj = 0, ok = false;
+  for (let tries = 0; tries < 20 && !ok; tries++) {
+    if (a.kind === 'rover') { const k = 2 + Math.floor(Math.random() * 15); if (Math.random() < 0.5) { ti = 9; tj = k; } else { ti = k; tj = 9; } }
+    else { ti = si + Math.round((Math.random() - 0.5) * 12); tj = sj + Math.round((Math.random() - 0.5) * 12); const c = 9; ti = Math.round(ti * 0.7 + c * 0.3); tj = Math.round(tj * 0.7 + c * 0.3); }
+    ok = walkable(a, ti, tj) && (ti !== si || tj !== sj);
+  }
+  if (!ok) return;
+  const key = (i: number, j: number) => (i + 100) * 300 + (j + 100); const prev = new Map<number, number>(); const q: [number, number][] = [[si, sj]]; prev.set(key(si, sj), -1);
+  const D = a.kind === 'rover' ? [[1, 0], [-1, 0], [0, 1], [0, -1]] : [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]];
+  let found = false;
+  for (let h = 0; h < q.length && q.length < 900; h++) { const [i, j] = q[h]; if (i === ti && j === tj) { found = true; break; }
+    for (const [di, dj] of D) { const ni = i + di, nj = j + dj; if (prev.has(key(ni, nj)) || !walkable(a, ni, nj)) continue; if (di && dj && (!walkable(a, i + di, j) || !walkable(a, i, j + dj))) continue; prev.set(key(ni, nj), key(i, j)); q.push([ni, nj]); } }
+  if (!found) return;
+  const path: [number, number][] = []; let k = key(ti, tj); while (k !== -1 && k !== key(si, sj)) { const i = Math.floor(k / 300) - 100, j = k % 300 - 100; path.unshift([i + 0.5, j + 0.5]); k = prev.get(k)!; }
+  a.path = path;
 }
 function stepAgents(dt: number) {
   for (const a of W.agents) {
-    a.t += dt * a.speed;
-    if (a.t >= 1) {
-      a.fi = a.ti; a.fj = a.tj; a.t = 0;
-      const n = [[1, 0], [-1, 0], [0, 1], [0, -1]].map(([di, dj]) => [a.fi + di, a.fj + dj]).filter(([i, j]) => inMap(i, j) && isRoad(i, j));
-      const prefer = n.filter(([i, j]) => !(i === a.i && j === a.j) && (regionUnlocked(regionOf(i, j)) || Math.random() < 0.15));
-      const pick = (prefer.length ? prefer : n)[Math.floor(Math.random() * (prefer.length || n.length))];
-      a.i = a.fi; a.j = a.fj; a.ti = pick[0]; a.tj = pick[1];
-      const dx = (a.ti - a.tj) - (a.fi - a.fj); if (dx !== 0) a.flip = dx > 0;
+    if (!a.path.length) { a.idle -= dt; if (a.idle <= 0) { planPath(a); a.idle = 1 + Math.random() * 3; } }
+    let dx = 0, dy = 0, want = 0;
+    if (a.path.length) {
+      const [tx, ty] = a.path[0]; dx = tx - a.x; dy = ty - a.y; const d = Math.hypot(dx, dy);
+      if (d < 0.22 && a.path.length > 1) { a.path.shift(); } else if (d < 0.06) { a.path.shift(); }
+      else { const last = a.path.length === 1; want = a.speed * (last ? Math.min(1, d / 0.7) : 1); dx /= d; dy /= d; }
+      if (a.path.length && objAt(Math.floor(a.path[0][0]), Math.floor(a.path[0][1]))) a.path = []; // a building appeared: re-plan
     }
+    // smooth acceleration / deceleration and turning
+    const k = 1 - Math.exp(-dt * (want ? 3.2 : 5)); a.vx += (dx * want - a.vx) * k; a.vy += (dy * want - a.vy) * k;
+    a.x += a.vx * dt; a.y += a.vy * dt;
+    const sp = Math.hypot(a.vx, a.vy); const sx = a.vx - a.vy; if (Math.abs(sx) > 0.05) a.face = sx > 0 ? 1 : -1;
+    a.turn += (a.face - a.turn) * (1 - Math.exp(-dt * 9));
+    if (a.kind === 'walk' || a.kind === 'robot') {
+      // stride: ~1.6 steps per tile; low Mars gravity = slow, floaty hops
+      const before = a.phase; a.phase += sp * dt * (a.kind === 'robot' ? 1.2 : 0.8);
+      const stepF = (a.phase * 2) % 1; a.lift = sp > 0.08 ? Math.sin(stepF * Math.PI) * (a.kind === 'robot' ? 4 : 9) * Math.min(1, sp / a.speed) : a.lift * Math.exp(-dt * 8);
+      if (sp > 0.15 && Math.floor(before * 2) !== Math.floor(a.phase * 2)) footDust(a);
+    } else if (sp > 0.3 && Math.random() < dt * 6) footDust(a);
   }
+}
+function footDust(a: Agent) {
+  const p = iso(a.x, a.y); const n = a.kind === 'rover' ? 2 : 3;
+  for (let k = 0; k < n; k++) W.fx.push({ kind: 'dust', x: p.x + (Math.random() - 0.5) * 14 - a.turn * 6, y: p.y + 2, vx: -a.turn * (8 + Math.random() * 14), vy: -6 - Math.random() * 8, life: 0.7, max: 0.7, size: 3 + Math.random() * 3 });
 }
 
 // ---------- fx ----------
@@ -170,88 +240,82 @@ const view = { x0: 0, y0: 0, x1: 0, y1: 0 };
 function updateView() { const a = s2w(0, 0), b = s2w(W.vw, W.vh); const m = 260; view.x0 = a.x - m; view.y0 = a.y - m; view.x1 = b.x + m; view.y1 = b.y + m * 2.2; }
 const visible = (x: number, y: number) => x > view.x0 && x < view.x1 && y > view.y0 && y < view.y1;
 
-function drawCliffs(ctx: CanvasRenderingContext2D) {
-  const L = iso(MAP_MIN, MAP_MAX), B = iso(MAP_MAX, MAP_MAX), R = iso(MAP_MAX, MAP_MIN), D = 340;
-  const side = (p: { x: number; y: number }, q: { x: number; y: number }, top: string, bot: string) => {
-    const g = ctx.createLinearGradient(0, Math.min(p.y, q.y), 0, Math.max(p.y, q.y) + D); g.addColorStop(0, top); g.addColorStop(1, bot);
-    ctx.fillStyle = g; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x, q.y + D); ctx.lineTo(p.x, p.y + D); ctx.closePath(); ctx.fill();
-  };
-  side(L, B, '#9a3b22', '#4a1a12'); side(B, R, '#7d2c1a', '#3a120c');
-  // sedimentary strata, slightly wavy
-  for (let k = 1; k < 9; k++) {
-    ctx.strokeStyle = k % 3 ? 'rgba(255,170,120,.13)' : 'rgba(40,8,4,.22)'; ctx.lineWidth = k % 3 ? 3 : 6;
-    ctx.beginPath(); const y0 = k * 36; const N = 24;
-    for (let n = 0; n <= N; n++) { const t = n / N; const x = L.x + (B.x - L.x) * t, y = L.y + (B.y - L.y) * t + y0 + Math.sin(t * 19 + k) * 6; n ? ctx.lineTo(x, y) : ctx.moveTo(x, y); }
-    for (let n = 1; n <= N; n++) { const t = n / N; const x = B.x + (R.x - B.x) * t, y = B.y + (R.y - B.y) * t + y0 + Math.sin(t * 17 + k * 2) * 6; ctx.lineTo(x, y); }
-    ctx.stroke();
-  }
-  // jagged rock teeth along the bottom
-  ctx.fillStyle = 'rgba(30,8,4,.35)';
-  for (let n = 0; n < 60; n++) { const t = n / 60; const e = t < 0.5 ? { x: L.x + (B.x - L.x) * t * 2, y: L.y + (B.y - L.y) * t * 2 } : { x: B.x + (R.x - B.x) * (t - 0.5) * 2, y: B.y + (R.y - B.y) * (t - 0.5) * 2 };
-    const h = 30 + lat(n, 3) * 70; ctx.beginPath(); ctx.moveTo(e.x - 40, e.y + D); ctx.lineTo(e.x, e.y + D - h); ctx.lineTo(e.x + 40, e.y + D); ctx.fill(); }
+/** tile range covering the screen (plus margin for tall sprites below the bottom edge) */
+function visibleTiles() {
+  const pts = [s2w(-40, -40), s2w(W.vw + 40, -40), s2w(-40, W.vh + 260), s2w(W.vw + 40, W.vh + 260)].map(w => { const a = w.x / (TW / 2), b = w.y / (TH / 2); return [(a + b) / 2, (b - a) / 2]; });
+  const is = pts.map(p => p[0]), js = pts.map(p => p[1]);
+  return { i0: Math.max(G0, Math.floor(Math.min(...is)) - 1), i1: Math.min(G1, Math.ceil(Math.max(...is)) + 1), j0: Math.max(G0, Math.floor(Math.min(...js)) - 1), j1: Math.min(G1, Math.ceil(Math.max(...js)) + 1) };
 }
+/** fine sand/pebble texture, tiled in world space so the ground reads as one continuous surface */
+let grain: CanvasPattern | null = null;
+function grainPattern(ctx: CanvasRenderingContext2D) {
+  if (grain) return grain; const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d')!; const r = mulberry(99);
+  for (let k = 0; k < 900; k++) { const x = r() * 256, y = r() * 256, s = 0.6 + r() * 1.8; g.fillStyle = r() < 0.5 ? `rgba(255,220,190,${0.08 + r() * 0.12})` : `rgba(70,20,8,${0.08 + r() * 0.14})`; g.beginPath(); g.ellipse(x, y, s * 1.6, s, 0, 0, 7); g.fill(); }
+  for (let k = 0; k < 40; k++) { const x = r() * 256, y = r() * 256, s = 2 + r() * 3; g.fillStyle = `rgba(90,30,12,${0.15 + r() * 0.15})`; g.beginPath(); g.ellipse(x, y, s * 1.5, s * 0.8, 0, 0, 7); g.fill(); g.fillStyle = 'rgba(255,210,170,.18)'; g.beginPath(); g.ellipse(x - s * 0.3, y - s * 0.3, s * 0.8, s * 0.4, 0, 0, 7); g.fill(); }
+  grain = ctx.createPattern(c, 'repeat'); return grain;
+}
+const mixc = (c: number[], h: number[], k: number, f: number) => `rgb(${Math.round((c[0] + (h[0] - c[0]) * k) * f)},${Math.round((c[1] + (h[1] - c[1]) * k) * f)},${Math.round((c[2] + (h[2] - c[2]) * k) * f)})`;
 function drawGround(ctx: CanvasRenderingContext2D) {
-  drawCliffs(ctx);
-  for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) {
+  const V = visibleTiles(); const e = 1.2 / W.cam.z; // slight overdraw hides anti-aliasing seams (no grid lines)
+  for (let i = V.i0; i < V.i1; i++) for (let j = V.j0; j < V.j1; j++) {
     const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue;
-    const r = regionOf(i, j), R0 = REGIONS[r], unl = regionUnlocked(r), own = isOwned(i, j), k = NI(i, j), nz = noise[k], tn = tone[k];
-    const canyon = isCanyon(i, j);
-    let col = (i + j) % 2 ? R0.color : R0.alt;
-    let f = 0.86 + tn * 0.22 + nz * 0.06; if (canyon) f *= 0.66; if (!own) f *= 0.92; if (!unl) f *= 0.7;
-    diamond(ctx, i, j); ctx.fillStyle = shade(col, f); ctx.fill();
-    if (!own && !isRoad(i, j) && r !== 3 && tn > 0.62) { // dune ridges
-      const a = iso(i + 0.1, j + 0.75), b = iso(i + 0.9, j + 0.25); ctx.strokeStyle = 'rgba(255,200,150,.18)'; ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(c.x, c.y - 10, b.x, b.y); ctx.stroke();
-    }
-    if (canyon && !isCanyon(i + 1, j)) { // canyon rim wall on the east edge
-      const p = iso(i + 1, j), q = iso(i + 1, j + 1); ctx.fillStyle = 'rgba(70,20,10,.45)'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x - 22, q.y - 14); ctx.lineTo(p.x - 22, p.y - 14); ctx.fill();
-    }
-    if (isRoad(i, j)) {
-      diamond(ctx, i, j); ctx.fillStyle = unl ? '#9aa3ad' : '#6b6670'; ctx.fill();
-      diamond(ctx, i + 0.08, j + 0.08, 0.84, 0.84); ctx.fillStyle = unl ? '#b9c1ca' : '#7d7882'; ctx.fill();
-      const vert = i === 9; const a = vert ? iso(i + 0.5, j + 0.3) : iso(i + 0.3, j + 0.5), b = vert ? iso(i + 0.5, j + 0.7) : iso(i + 0.7, j + 0.5);
-      ctx.strokeStyle = unl ? '#ffd54a' : '#8a7f60'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
-    } else if (own) {
-      diamond(ctx, i, j); ctx.strokeStyle = 'rgba(255,230,210,.16)'; ctx.lineWidth = 1.5; ctx.stroke();
-    }
+    const tn = toneAt(i, j), nz = hash2(i, j), fog = fogAt(i, j), lk = lockAt(i, j), canyon = isCanyon(i, j);
+    let f = 0.87 + tn * 0.17 + nz * 0.02; if (canyon) f *= 0.68; f *= 1 - 0.3 * lk;
+    ctx.fillStyle = mixc(baseCol(i, j), HAZE, fog, f);
+    const a = iso(i, j), b = iso(i + 1, j), cc = iso(i + 1, j + 1), d = iso(i, j + 1);
+    ctx.beginPath(); ctx.moveTo(a.x, a.y - e); ctx.lineTo(b.x + e, b.y); ctx.lineTo(cc.x, cc.y + e); ctx.lineTo(d.x - e, d.y); ctx.closePath(); ctx.fill();
+    if (canyon && !isCanyon(i + 1, j)) { const p = iso(i + 1, j), q = iso(i + 1, j + 1); ctx.fillStyle = 'rgba(70,20,10,.35)'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x - 22, q.y - 14); ctx.lineTo(p.x - 22, p.y - 14); ctx.fill(); }
   }
+  // soft dune ridges on top (low frequency, not per tile)
+  ctx.strokeStyle = 'rgba(255,205,160,.13)'; ctx.lineWidth = 5;
+  for (let i = V.i0; i < V.i1; i += 2) for (let j = V.j0; j < V.j1; j += 2) {
+    if (toneAt(i, j) < 0.6 || regionOf(i, j) === 3 || isOwned(i, j) || roadAt(i, j)) continue; const c = iso(i + 1, j + 1); if (!visible(c.x, c.y)) continue;
+    const a = iso(i + 0.2, j + 1.6), b = iso(i + 1.8, j + 0.4); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(c.x, c.y - 18, b.x, b.y); ctx.stroke();
+  }
+  // continuous grain texture over everything
+  ctx.save(); ctx.globalAlpha = 0.9; ctx.fillStyle = grainPattern(ctx)!; ctx.fillRect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0); ctx.restore();
   for (const c of craters) {
-    const fi = Math.floor(c.i), fj = Math.floor(c.j);
-    if (isOwned(fi, fj) || isRoad(fi, fj) || regionOf(fi, fj) === 3) continue;
-    const p = iso(c.i, c.j); if (!visible(p.x, p.y)) continue;
-    ctx.fillStyle = 'rgba(90,25,10,.22)'; ctx.beginPath(); ctx.ellipse(p.x, p.y, c.r * 1.6, c.r * 0.8, 0, 0, 7); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,170,130,.25)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.ellipse(p.x, p.y + 2, c.r * 1.6, c.r * 0.8, 0, 0.2, 2.9); ctx.stroke();
+    const fi = Math.floor(c.i), fj = Math.floor(c.j); if (isOwned(fi, fj) || roadAt(fi, fj) || regionOf(fi, fj) === 3) continue;
+    const p = iso(c.i, c.j); if (p.x + c.r * 1.7 < view.x0 || p.x - c.r * 1.7 > view.x1 || p.y + c.r < view.y0 || p.y - c.r > view.y1) continue;
+    const g = ctx.createRadialGradient(p.x, p.y - c.r * 0.1, c.r * 0.2, p.x, p.y, c.r * 1.6); g.addColorStop(0, 'rgba(80,22,8,.28)'); g.addColorStop(0.75, 'rgba(80,22,8,.12)'); g.addColorStop(1, 'rgba(80,22,8,0)');
+    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(1, 0.5); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, c.r * 1.6, 0, 7); ctx.fill();
+    ctx.strokeStyle = 'rgba(255,190,150,.22)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 4, c.r * 1.3, 0.25, 2.9); ctx.stroke();
+    ctx.strokeStyle = 'rgba(60,15,5,.18)'; ctx.beginPath(); ctx.arc(0, -4, c.r * 1.3, 3.4, 6.0); ctx.stroke(); ctx.restore();
   }
-  // owned land outline glow
-  ctx.save(); ctx.strokeStyle = 'rgba(255,240,200,.55)'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
+  // roads (they keep running out into the wilderness, fading with distance)
+  for (let i = V.i0; i < V.i1; i++) for (let j = V.j0; j < V.j1; j++) {
+    if (!roadAt(i, j)) continue; const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue;
+    const unl = lockAt(i, j) < 0.5; ctx.globalAlpha = Math.max(0, 1 - outDist(i, j) / 14); if (ctx.globalAlpha <= 0) continue;
+    diamond(ctx, i, j); ctx.fillStyle = unl ? '#9aa3ad' : '#7a7480'; ctx.fill();
+    diamond(ctx, i + 0.08, j + 0.08, 0.84, 0.84); ctx.fillStyle = unl ? '#b9c1ca' : '#8b8590'; ctx.fill();
+    const vert = i === 9; const a = vert ? iso(i + 0.5, j + 0.3) : iso(i + 0.3, j + 0.5), b = vert ? iso(i + 0.5, j + 0.7) : iso(i + 0.7, j + 0.5);
+    ctx.strokeStyle = unl ? '#ffd54a' : '#9a8f70'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  // grid only while placing a building
+  if (W.place) { ctx.strokeStyle = 'rgba(255,240,220,.28)'; ctx.lineWidth = 1.5; for (const k of S.owned) { const [i, j] = k.split(',').map(Number); const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue; diamond(ctx, i, j); ctx.stroke(); } }
+  // owned land boundary (soft dashed line)
+  ctx.save(); ctx.strokeStyle = 'rgba(255,240,200,.42)'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
   for (const k of S.owned) { const [i, j] = k.split(',').map(Number);
-    for (const [di, dj, e] of [[0, -1, 0], [1, 0, 1], [0, 1, 2], [-1, 0, 3]] as const) {
+    for (const [di, dj, ed] of [[0, -1, 0], [1, 0, 1], [0, 1, 2], [-1, 0, 3]] as const) {
       if (isOwned(i + di, j + dj)) continue;
-      const pts = [iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)]; const a = pts[e], b = pts[(e + 1) % 4];
+      const pts = [iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)]; const a = pts[ed], b = pts[(ed + 1) % 4];
       ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     } }
   ctx.restore();
   for (const d of S.deeds) { diamond(ctx, d.x, d.y, 2, 2); ctx.strokeStyle = `rgba(34,211,238,${0.55 + 0.3 * Math.sin(W.t * 3)})`; ctx.lineWidth = 4; ctx.stroke(); ctx.fillStyle = 'rgba(34,211,238,.10)'; ctx.fill(); }
 }
-function drawSky(ctx: CanvasRenderingContext2D) {
-  const im = imgs['sky'];
-  if (im && im.complete && im.naturalWidth) {
-    // cover-fit with gentle parallax on camera movement
-    const sc = Math.max(W.vw / im.naturalWidth, W.vh / im.naturalHeight) * 1.25; const w = im.naturalWidth * sc, h = im.naturalHeight * sc;
-    const c = iso(9, 9); const px = Math.max(-1, Math.min(1, (W.cam.x - c.x) / 2400)), py = Math.max(-1, Math.min(1, (W.cam.y - c.y) / 1400));
-    ctx.drawImage(im, (W.vw - w) / 2 - px * (w - W.vw) / 2, (W.vh - h) / 2 - py * (h - W.vh) / 2, w, h);
-  } else {
-    const bg = ctx.createLinearGradient(0, 0, 0, W.vh); bg.addColorStop(0, '#2a1d4f'); bg.addColorStop(0.55, '#c75a3a'); bg.addColorStop(1, '#8a3522');
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, W.vw, W.vh);
-  }
-}
 function drawDeco(d: Deco) {
-  const p = iso(d.i + 0.5, d.j + 0.5); const sp = d.sp;
+  const p = iso(d.i + 0.5, d.j + 0.5); const sp = d.sp; const fog = fogAt(d.i, d.j); if (fog > 0.02) W.ctx.globalAlpha = 1 - fog * 0.9;
+  drawDecoInner(d, p, sp); W.ctx.globalAlpha = 1;
+}
+function drawDecoInner(d: Deco, p: { x: number; y: number }, sp: string) {
   if (sp.startsWith('t_crater') || sp === 't_dune') { drawSprite(sp, p.x, p.y + TH * 0.32 * d.w, TW * d.w, { flip: d.flip }); return; }
   W.ctx.fillStyle = 'rgba(50,12,4,.2)'; W.ctx.beginPath(); W.ctx.ellipse(p.x, p.y + 4, TW * d.w * 0.38, TW * d.w * 0.13, 0, 0, 7); W.ctx.fill();
   drawSprite(sp, p.x, p.y + 10, TW * d.w, { flip: d.flip });
 }
-function decoHidden(d: Deco) { return isOwned(d.i, d.j) || isRoad(d.i, d.j) || !!objAt(d.i, d.j) || (W.place != null && d.i >= W.place.i && d.i < W.place.i + W.place.w && d.j >= W.place.j && d.j < W.place.j + W.place.h); }
+function decoHidden(d: Deco) { if (d.big && inMap(d.i, d.j)) { for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) if (isOwned(d.i + a, d.j + b) || objAt(d.i + a, d.j + b)) return true; }
+  return isOwned(d.i, d.j) || roadAt(d.i, d.j) || !!objAt(d.i, d.j) || (W.place != null && d.i >= W.place.i && d.i < W.place.i + W.place.w && d.j >= W.place.j && d.j < W.place.j + W.place.h); }
 
 /** padlock signposts planted on locked land (drawn in the depth sort) */
 const SIGNS: [number, number, number][] = [[1, 21, 4], [1, 22, -3], [2, 4, 21], [2, -3, 22], [3, -3, -3], [3, -5, 4], [3, 4, -5]];
@@ -360,14 +424,14 @@ function drawBubbles(ctx: CanvasRenderingContext2D) {
     else if (prog >= 0) progressBar(ctx, c.x, topY + 20, prog, '');
   }
 }
+/** "ready" hint: just the 3D icon floating and bobbing above the object with a soft drop shadow (no card). */
 function bubble(ctx: CanvasRenderingContext2D, o: Obj, x: number, y: number, icon: string, label: string, r: number) {
-  const by = y + Math.sin(W.t * 4 + o.id) * 5;
-  ctx.save(); ctx.shadowColor = 'rgba(0,0,0,.35)'; ctx.shadowBlur = 8; ctx.shadowOffsetY = 3;
-  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, by, r, 0, 7); ctx.fill();
-  ctx.beginPath(); ctx.moveTo(x - 9, by + r - 4); ctx.lineTo(x, by + r + 12); ctx.lineTo(x + 9, by + r - 4); ctx.fill(); ctx.restore();
-  ctx.strokeStyle = '#ffb000'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, by, r, 0, 7); ctx.stroke();
-  drawSprite(icon, x, by + r * 0.62, r * 1.35);
-  if (label) { ctx.font = '20px "Lilita One"'; ctx.textAlign = 'center'; ctx.lineWidth = 5; ctx.strokeStyle = '#173a6b'; ctx.strokeText(label, x + r * 0.7, by - r * 0.6); ctx.fillStyle = '#fff'; ctx.fillText(label, x + r * 0.7, by - r * 0.6); }
+  const bob = Math.sin(W.t * 3.2 + o.id), by = y + bob * 6;
+  ctx.fillStyle = `rgba(40,10,0,${0.16 - bob * 0.04})`; ctx.beginPath(); ctx.ellipse(x, y + r * 1.25, r * (0.75 - bob * 0.06), r * 0.22, 0, 0, 7); ctx.fill();
+  ctx.save(); ctx.shadowColor = 'rgba(30,10,0,.45)'; ctx.shadowBlur = 10; ctx.shadowOffsetY = 5;
+  drawSprite(icon, x, by + r * 0.85, r * 1.9, { sy: 1 + bob * 0.03 }); ctx.restore();
+  if (label) { ctx.font = '20px "Lilita One"'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; const tw = ctx.measureText(label).width + 14; const lx = x + r * 0.8, ly = by - r * 0.55;
+    ctx.fillStyle = 'rgba(16,22,44,.85)'; roundRect(ctx, lx - tw / 2, ly - 12, tw, 24, 12); ctx.fill(); ctx.fillStyle = '#fff'; ctx.fillText(label, lx, ly + 1); }
   const s = w2s(x, by); W.bubbles.push({ o, x: s.x, y: s.y, r: (r + 10) * W.cam.z });
 }
 function progressBar(ctx: CanvasRenderingContext2D, x: number, y: number, p: number, _l: string) {
@@ -376,10 +440,15 @@ function progressBar(ctx: CanvasRenderingContext2D, x: number, y: number, p: num
 }
 
 function drawAgent(a: Agent) {
-  const i = a.fi + (a.ti - a.fi) * a.t + 0.5, j = a.fj + (a.tj - a.fj) * a.t + 0.5; const p = iso(i, j);
-  const ctx = W.ctx; ctx.fillStyle = 'rgba(60,15,5,.25)'; ctx.beginPath(); ctx.ellipse(p.x, p.y + 4, TW * a.w * 0.45, TW * a.w * 0.16, 0, 0, 7); ctx.fill();
-  const bob = a.sp === 'rover' ? Math.abs(Math.sin(W.t * 10 + a.bob)) * 1.5 : Math.abs(Math.sin(W.t * 9 + a.bob)) * 5;
-  drawSprite(a.sp, p.x, p.y + 6 - bob, TW * a.w, { flip: a.sp === 'rover' ? a.flip : a.flip, rot: a.sp === 'rover' ? 0 : Math.sin(W.t * 9 + a.bob) * 0.05 });
+  const p = iso(a.x, a.y); const ctx = W.ctx; const sp = Math.hypot(a.vx, a.vy);
+  const sh = 1 - a.lift / 30; ctx.fillStyle = `rgba(60,15,5,${0.28 * sh})`; ctx.beginPath(); ctx.ellipse(p.x, p.y + 4, TW * a.w * 0.42 * sh, TW * a.w * 0.15 * sh, 0, 0, 7); ctx.fill();
+  let name = a.sp, rot = 0, sy = 1;
+  if (a.kind === 'walk') { name = sp > 0.08 ? `${a.sp}_${Math.floor(a.phase * 4) % 4}` : `${a.sp}_1`; sy = sp > 0.08 ? 1 : 1 + Math.sin(W.t * 2 + a.x) * 0.012; }
+  else if (a.kind === 'robot') rot = Math.sin(a.phase * Math.PI * 2) * 0.06 * Math.min(1, sp / a.speed);
+  else rot = Math.sin(W.t * 18) * 0.01 * Math.min(1, sp);
+  const im = imgs[name]; if (!im || !im.naturalWidth) return; const w = TW * a.w * (a.kind === 'walk' ? 1.25 : 1), h = w * im.naturalHeight / im.naturalWidth * sy;
+  const t = Math.sign(a.turn) * Math.max(0.12, Math.abs(a.turn)); const flipArt = a.kind === 'rover' ? -1 : 1; // rover art faces left
+  ctx.save(); ctx.translate(p.x, p.y + 6 - a.lift); ctx.rotate(rot); ctx.scale(t * flipArt, 1); ctx.drawImage(im, -w / 2, -h, w, h); ctx.restore();
 }
 
 function drawDrones(ctx: CanvasRenderingContext2D, dt: number) {
@@ -410,7 +479,7 @@ export function placementValid(t: string, i: number, j: number, w: number, h: nu
   for (let a = 0; a < w; a++) for (let b = 0; b < h; b++) {
     const x = i + a, y = j + b; if (!inMap(x, y)) return false;
     if (isRoad(x, y) || objAt(x, y)) return false;
-    if (deed) { if (!regionUnlocked(regionOf(x, y)) || onDeed(x, y)) return false; }
+    if (deed) { if (!regionUnlocked(regionOf(x, y)) || !isRevealed(x, y) || onDeed(x, y)) return false; }
     else if (!isOwned(x, y)) return false;
   }
   void t; return true;
@@ -438,24 +507,26 @@ export function frame() {
   if (W.camTween) { const T = W.camTween; T.t += dt; const k = easeInOut(Math.min(1, T.t / T.d)); W.cam.x = T.fx + (T.tx - T.fx) * k; W.cam.y = T.fy + (T.ty - T.fy) * k; W.cam.z = T.fz + (T.tz - T.fz) * k; if (T.t >= T.d) W.camTween = null; }
   stepAgents(dt);
   ctx.setTransform(W.dpr, 0, 0, W.dpr, 0, 0);
-  stepCamera(dt); updateView(); stepStorm(dt);
-  drawSky(ctx);
+  stepCamera(dt); updateView(); stepStorm(dt); stepReveal(dt);
+  ctx.fillStyle = '#b45a38'; ctx.fillRect(0, 0, W.vw, W.vh);
   ctx.setTransform(W.dpr * W.cam.z, 0, 0, W.dpr * W.cam.z, W.dpr * (W.vw / 2 - W.cam.x * W.cam.z), W.dpr * (W.vh / 2 - W.cam.y * W.cam.z));
   drawGround(ctx);
   if (W.highlight && performance.now() < W.highlight.until) { diamond(ctx, W.highlight.i, W.highlight.j); ctx.fillStyle = `rgba(255,255,255,${0.25 + 0.2 * Math.sin(W.t * 8)})`; ctx.fill(); }
   // depth-sorted objects + agents
   const list: { d: number; f: () => void }[] = [];
   for (const o of S.objects) { const c = objCenter(o); if (!visible(c.x, c.y)) continue; list.push({ d: o.x + o.w - 1 + o.y + o.h - 1 + 0.5, f: () => drawObj(ctx, o) }); }
-  for (const a of W.agents) { const i = a.fi + (a.ti - a.fi) * a.t, j = a.fj + (a.tj - a.fj) * a.t; const p = iso(i, j); if (!visible(p.x, p.y)) continue; list.push({ d: i + j + 0.6, f: () => drawAgent(a) }); }
-  for (const d of decos) { const p = iso(d.i + 0.5, d.j + 0.5); if (!visible(p.x, p.y) || decoHidden(d)) continue; const flat = d.sp.startsWith('t_crater') || d.sp === 't_dune'; list.push({ d: flat ? -999 : d.i + d.j + 0.55, f: () => drawDeco(d) }); }
-  for (const [r, i, j] of SIGNS) { if (regionUnlocked(r)) continue; const p = iso(i + 0.5, j + 0.5); if (!visible(p.x, p.y) || objAt(i, j)) continue; list.push({ d: i + j + 0.5, f: () => drawSign(r, i, j) }); }
+  for (const a of W.agents) { const p = iso(a.x, a.y); if (!visible(p.x, p.y)) continue; list.push({ d: a.x + a.y - 0.4, f: () => drawAgent(a) }); }
+  for (const d of decos) { const p = iso(d.i + 0.5, d.j + 0.5); if (!visible(p.x, p.y) || decoHidden(d) || deepFog(d.i, d.j)) continue; const flat = d.sp.startsWith('t_crater') || d.sp === 't_dune'; list.push({ d: flat ? -999 : d.i + d.j + 0.55, f: () => drawDeco(d) }); }
+  for (const [r, i, j] of SIGNS) { if (regionUnlocked(r) || !isRevealed(i, j)) continue; const p = iso(i + 0.5, j + 0.5); if (!visible(p.x, p.y) || objAt(i, j)) continue; list.push({ d: i + j + 0.5, f: () => drawSign(r, i, j) }); }
   for (const v of devils) { v.a += dt * v.s; v.i += Math.cos(v.a) * dt * 0.6 * (1 + storm.k * 3); v.j += Math.sin(v.a * 0.7) * dt * 0.6 * (1 + storm.k * 3);
     if (!inMap(v.i, v.j)) { v.i = 9 + (rnd() - 0.5) * 30; v.j = 9 + (rnd() - 0.5) * 30; }
     const p = iso(v.i, v.j); if (!visible(p.x, p.y) || regionOf(Math.floor(v.i), Math.floor(v.j)) === 3) continue;
     list.push({ d: v.i + v.j, f: () => drawSprite('t_devil', p.x + Math.sin(W.t * 7 + v.a) * 4, p.y + 6, TW * 0.9, { alpha: 0.75, sy: 1 + Math.sin(W.t * 5) * 0.04 }) }); }
+  const lm = drawLandmark(); if (lm) list.push(lm);
   list.sort((a, b) => a.d - b.d).forEach(e => e.f());
+  drawFog(ctx); drawSilhouettes(ctx);
   drawPlacement(ctx);
-  drawLockedLabels(ctx);
+  drawZoneMarkers(ctx);
   drawBubbles(ctx);
   if (W.pointerHint) { const p = iso(W.pointerHint.i + 0.5, W.pointerHint.j + 0.5); const yy = p.y - 60 - Math.abs(Math.sin(W.t * 4)) * 22; const ph = (W.t * 1.6) % 1, press = ph > 0.55 && ph < 0.8 ? Math.sin((ph - 0.55) / 0.25 * Math.PI) : 0;
     if (press > 0.2) { ctx.strokeStyle = `rgba(255,255,255,${press * 0.8})`; ctx.lineWidth = 4; ctx.beginPath(); ctx.ellipse(p.x, p.y, 34 + press * 26, 17 + press * 13, 0, 0, 7); ctx.stroke(); }
@@ -466,6 +537,7 @@ export function frame() {
   for (const f of W.fx) {
     f.life -= dt; f.x += f.vx * dt; f.y += f.vy * dt; const a = Math.max(0, f.life / f.max);
     if (f.kind === 'spark') { f.vy += 260 * dt; ctx.fillStyle = f.color!; ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(f.x, f.y, f.size!, 0, 7); ctx.fill(); }
+    else if (f.kind === 'dust') { f.vy += 10 * dt; ctx.globalAlpha = a * 0.55; ctx.fillStyle = '#d9a07e'; ctx.beginPath(); ctx.ellipse(f.x, f.y, f.size! * (2.2 - a) * 1.4, f.size! * (2.2 - a) * 0.7, 0, 0, 7); ctx.fill(); }
     else if (f.kind === 'smoke') { ctx.globalAlpha = a * 0.5; ctx.fillStyle = '#f3e3da'; ctx.beginPath(); ctx.arc(f.x, f.y, f.size! * (2 - a), 0, 7); ctx.fill(); }
     else if (f.kind === 'ring') { ctx.globalAlpha = a; ctx.strokeStyle = f.color!; ctx.lineWidth = 5; ctx.beginPath(); ctx.ellipse(f.x, f.y, 120 * (1 - a) + 20, 60 * (1 - a) + 10, 0, 0, 7); ctx.stroke(); }
     else { ctx.globalAlpha = Math.min(1, a * 2); ctx.font = `${f.size}px "Lilita One"`; ctx.textAlign = 'center'; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(30,20,60,.85)'; ctx.strokeText(f.text!, f.x, f.y); ctx.fillStyle = f.color!; ctx.fillText(f.text!, f.x, f.y); }
@@ -482,6 +554,117 @@ export function frame() {
   updateEdge();
   requestAnimationFrame(frame);
 }
+
+// ---------- progressive reveal: animated dust fog over unrevealed zones ----------
+const FN = G1 - G0; let fogMask: HTMLCanvasElement | null = null, fogBlur: HTMLCanvasElement | null = null, fogLow: HTMLCanvasElement | null = null, fogTex: CanvasPattern | null = null;
+let fogKey = '';
+/** active reveal animation: zone index, 0..1 progress */
+export const reveal = { zone: -1, t: 0, dur: 2.6, center: [9, 9] as [number, number] };
+/** tile is deep inside fog (fully covered even after blur), so details under it can be skipped */
+function deepFog(i: number, j: number) { i = Math.floor(i); j = Math.floor(j); return fogValue(i, j) === 1 && fogValue(i - 3, j) === 1 && fogValue(i + 3, j) === 1 && fogValue(i, j - 3) === 1 && fogValue(i, j + 3) === 1; }
+function fogValue(i: number, j: number) {
+  const z = zoneOf(i, j); if (z >= 0 && ZONES[z].level <= (S.revealed || 1)) {
+    if (z !== reveal.zone) return 0;
+    // clearing wave expanding from the zone centre
+    const d = Math.hypot(i - reveal.center[0], j - reveal.center[1]); const k = Math.max(0, Math.min(1, reveal.t / reveal.dur * 1.15 - d / 22));
+    return 1 - k * k * (3 - 2 * k);
+  }
+  return 1;
+}
+function buildFogMask() {
+  if (!fogMask) { fogMask = document.createElement('canvas'); fogMask.width = fogMask.height = FN; fogBlur = document.createElement('canvas'); fogBlur.width = fogBlur.height = FN; }
+  const key = (S.revealed || 1) + ':' + reveal.zone + ':' + (reveal.zone >= 0 ? Math.round(reveal.t * 30) : 0); if (key === fogKey) return; fogKey = key;
+  const g = fogMask.getContext('2d')!; const img = g.createImageData(FN, FN);
+  for (let u = 0; u < FN; u++) for (let v = 0; v < FN; v++) { const a = fogValue(G0 + u, G0 + v); const k = (v * FN + u) * 4; img.data[k] = img.data[k + 1] = img.data[k + 2] = 255; img.data[k + 3] = Math.round(a * 255); }
+  g.putImageData(img, 0, 0);
+  const b = fogBlur!.getContext('2d')!; b.clearRect(0, 0, FN, FN); b.filter = 'blur(1.2px)'; b.drawImage(fogMask, 0, 0); b.filter = 'none';
+}
+function fogTexture(ctx: CanvasRenderingContext2D) {
+  if (fogTex) return fogTex; const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d')!; const r = mulberry(7);
+  g.fillStyle = '#c98e70'; g.fillRect(0, 0, 256, 256);
+  for (let k = 0; k < 60; k++) { const x = r() * 256, y = r() * 256, rad = 20 + r() * 60; for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) { const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad); const lite = r() < 0.5; gr.addColorStop(0, lite ? 'rgba(244,206,178,.55)' : 'rgba(150,80,60,.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2); } }
+  fogTex = ctx.createPattern(c, 'repeat'); return fogTex;
+}
+/** Fog: low-res offscreen pass (mask in tile space -> iso transform -> animated dust texture), then upscaled softly. */
+function drawFog(ctx: CanvasRenderingContext2D) {
+  buildFogMask(); const q = W.vw * W.vh > 1.2e6 ? 6 : 4; const w = Math.ceil(W.vw / q), h = Math.ceil(W.vh / q);
+  if (!fogLow) fogLow = document.createElement('canvas');
+  // the dust drifts slowly: when the camera is still, refresh the low-res fog every other frame
+  const key = `${W.cam.x.toFixed(1)},${W.cam.y.toFixed(1)},${W.cam.z.toFixed(4)},${w},${h},${S.revealed},${reveal.zone}`;
+  fogFrame++; if (key === fogLowKey && fogFrame % 2) { blitFog(ctx, w, h, q); return; } fogLowKey = key;
+  if (fogLow.width !== w || fogLow.height !== h) { fogLow.width = w; fogLow.height = h; }
+  const g = fogLow.getContext('2d')!; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, h);
+  const z = W.cam.z / q, ox = (W.vw / 2 - W.cam.x * W.cam.z) / q, oy = (W.vh / 2 - W.cam.y * W.cam.z) / q;
+  // tile (u,v) of the mask -> iso world -> screen/q
+  g.setTransform(z * TW / 2, z * TH / 2, -z * TW / 2, z * TH / 2, ox, oy + z * G0 * TH); g.imageSmoothingEnabled = true; g.drawImage(fogBlur!, 0, 0);
+  g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-in';
+  const pat = fogTexture(g)!; const m = new DOMMatrix(); const sc = Math.max(0.35, W.cam.z) / q * 2.2; m.translateSelf(((W.t * 6 - W.cam.x * W.cam.z) / q) % 512, ((W.t * 2.5 - W.cam.y * W.cam.z) / q) % 512); m.scaleSelf(sc, sc); pat.setTransform(m);
+  g.fillStyle = pat; g.fillRect(0, 0, w, h);
+  // second drifting layer for motion
+  const m2 = new DOMMatrix(); m2.translateSelf(((-W.t * 9 - W.cam.x * W.cam.z) / q) % 700, ((W.t * 4 - W.cam.y * W.cam.z) / q) % 700); m2.scaleSelf(sc * 1.7, sc * 1.7); pat.setTransform(m2);
+  g.globalCompositeOperation = 'source-atop'; g.globalAlpha = 0.45; g.fillRect(0, 0, w, h); g.globalAlpha = 1;
+  blitFog(ctx, w, h, q);
+}
+let fogLowKey = '', fogFrame = 0;
+function blitFog(ctx: CanvasRenderingContext2D, w: number, h: number, q: number) {
+  ctx.save(); ctx.setTransform(W.dpr, 0, 0, W.dpr, 0, 0); ctx.globalAlpha = 0.9; ctx.imageSmoothingEnabled = true; ctx.drawImage(fogLow!, 0, 0, w * q, h * q); ctx.restore();
+}
+/** dark silhouettes of landmarks peeking through the fog (curiosity) */
+const silCache = new Map<string, HTMLCanvasElement>();
+function silhouette(n: string) {
+  let c = silCache.get(n); if (c) return c; const im = imgs[n]; if (!im || !im.naturalWidth) return null;
+  c = document.createElement('canvas'); c.width = im.naturalWidth; c.height = im.naturalHeight; const g = c.getContext('2d')!; g.drawImage(im, 0, 0); g.globalCompositeOperation = 'source-in'; g.fillStyle = '#6e3524'; g.fillRect(0, 0, c.width, c.height); silCache.set(n, c); return c;
+}
+const LANDMARK_PAD: [number, number] = [23.5, 23.5];
+let bigDecosSrc: unknown = null, bigDecos: typeof decos = [];
+function drawSilhouettes(ctx: CanvasRenderingContext2D) {
+  if (bigDecosSrc !== decos) { bigDecosSrc = decos; bigDecos = decos.filter(d => d.big); }
+  const items: { i: number; j: number; sp: string; w: number }[] = [];
+  for (const d of bigDecos) { const p = iso(d.i + 0.5, d.j + 0.5); if (visible(p.x, p.y) && fogValue(d.i, d.j) > 0.5) items.push(d); }
+  if (fogValue(Math.floor(LANDMARK_PAD[0]), Math.floor(LANDMARK_PAD[1])) > 0.5) items.push({ i: LANDMARK_PAD[0] - 0.5, j: LANDMARK_PAD[1] - 0.5, sp: 'spaceport', w: 3.4 });
+  items.sort((a, b) => a.i + a.j - b.i - b.j);
+  for (const d of items) {
+    const p = iso(d.i + 0.5, d.j + 0.5); if (!visible(p.x, p.y)) continue; const c = silhouette(d.sp); if (!c) continue;
+    const w = TW * d.w, h = w * c.height / c.width; const f = fogValue(Math.floor(d.i), Math.floor(d.j)); ctx.globalAlpha = 0.32 * f; ctx.drawImage(c, p.x - w / 2, p.y + 10 - h, w, h);
+  }
+  ctx.globalAlpha = 1;
+}
+/** landing pad landmark, real once revealed */
+function drawLandmark(): { d: number; f: () => void } | null {
+  if (fogValue(Math.floor(LANDMARK_PAD[0]), Math.floor(LANDMARK_PAD[1])) > 0.5 || S.objects.some(o => o.t === 'spaceport')) return null;
+  const p = iso(LANDMARK_PAD[0], LANDMARK_PAD[1]); if (!visible(p.x, p.y)) return null;
+  return { d: LANDMARK_PAD[0] + LANDMARK_PAD[1], f: () => drawSprite('spaceport', p.x, p.y + TH * 1.2, TW * 3.4) };
+}
+/** "Unlocks at Level N" markers on fogged zones (drawn above the fog) */
+function drawZoneMarkers(ctx: CanvasRenderingContext2D) {
+  const next = (S.revealed || 1) + 1;
+  ZONES.forEach((z, k) => {
+    if (z.level <= (S.revealed || 1) && k !== reveal.zone) return; if (k === reveal.zone) return;
+    const p = iso(z.center[0], z.center[1]); if (!visible(p.x, p.y)) return;
+    const soon = z.level === next; const s = (soon ? 0.85 : 0.68) / Math.max(0.42, W.cam.z);
+    ctx.save(); ctx.translate(p.x, p.y - 20 * s); ctx.scale(s, s); ctx.globalAlpha = soon ? 0.92 : 0.55;
+    ctx.font = '18px "Lilita One"'; const t1 = z.name, t2 = 'Unlocks at Level ' + z.level; const tw = Math.max(ctx.measureText(t1).width, ctx.measureText(t2).width * 0.8) + 58;
+    ctx.fillStyle = soon ? 'rgba(20,28,56,.82)' : 'rgba(40,18,14,.6)'; roundRect(ctx, -tw / 2, -24, tw, 48, 24); ctx.fill();
+    if (soon) { ctx.strokeStyle = `rgba(255,190,70,${0.6 + 0.3 * Math.sin(W.t * 3)})`; ctx.lineWidth = 3; ctx.stroke(); }
+    drawSprite('i_lock', -tw / 2 + 24, 14, 30);
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff'; ctx.fillText(t1, -tw / 2 + 44, -7);
+    ctx.font = '13px "Baloo 2"'; ctx.fillStyle = '#ffd39a'; ctx.fillText(t2, -tw / 2 + 44, 11); ctx.restore();
+  });
+}
+/** revealed-area bounds (tile space) for the camera, with a small margin */
+const bounds = { lo: [3, 3], hi: [15, 15], key: '' };
+function revealBounds() {
+  const key = (S.revealed || 1) + ':' + reveal.zone; if (key === bounds.key) return bounds; bounds.key = key;
+  let i0 = 99, i1 = -99, j0 = 99, j1 = -99;
+  for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) if (isRevealed(i, j)) { i0 = Math.min(i0, i); i1 = Math.max(i1, i + 1); j0 = Math.min(j0, j); j1 = Math.max(j1, j + 1); }
+  const m = 2; bounds.lo = [i0 - m, j0 - m]; bounds.hi = [i1 + m, j1 + m]; return bounds;
+}
+/** start the fog-clearing reveal for a zone: camera glides there, fog clears outward, then a banner */
+export function startReveal(zone: number) {
+  const z = ZONES[zone]; reveal.zone = zone; reveal.t = 0; reveal.center = z.center; S.revealed = Math.max(S.revealed || 1, z.level);
+  const p = iso(z.center[0], z.center[1]); focusOn(p.x, p.y, Math.max(zMin(), Math.min(W.cam.z, 0.6)), 1.4);
+}
+function stepReveal(dt: number) { if (reveal.zone < 0) return; reveal.t += dt; if (reveal.t > reveal.dur + 0.4) { reveal.zone = -1; fogKey = ''; } }
 
 // ---------- off-screen objective indicator ----------
 let edgeEl: HTMLButtonElement | null = null; let edgeTarget: { x: number; y: number } | null = null; let edgeIcon = '';
@@ -546,14 +729,14 @@ function setupInput() {
 }
 /** Camera bounds: the (diamond-shaped) world, clamped in rotated tile space. */
 function hardClamp(x: number, y: number) {
-  const a = x / (TW / 2), b = y / (TH / 2); let ti = (a + b) / 2, tj = (b - a) / 2; const lo = MAP_MIN + 2, hi = MAP_MAX - 2;
-  ti = Math.max(lo, Math.min(hi, ti)); tj = Math.max(lo, Math.min(hi, tj)); return iso(ti, tj);
+  const a = x / (TW / 2), b = y / (TH / 2); let ti = (a + b) / 2, tj = (b - a) / 2; const B = revealBounds();
+  ti = Math.max(B.lo[0], Math.min(B.hi[0], ti)); tj = Math.max(B.lo[1], Math.min(B.hi[1], tj)); return iso(ti, tj);
 }
 const rawCam = { x: 0, y: 0 };
 /** Rubber-band: past the bounds the camera follows the finger with growing resistance (max ~R px of overshoot), then springs back. */
 function softClamp() {
   const h = hardClamp(W.cam.x, W.cam.y); const dx = W.cam.x - h.x, dy = W.cam.y - h.y, d = Math.hypot(dx, dy); if (d < 0.01) return;
-  const R = 260 / W.cam.z; const e = R * (1 - 1 / (d / R * 0.55 + 1)); W.cam.x = h.x + dx / d * e; W.cam.y = h.y + dy / d * e;
+  const R = 110 / W.cam.z; const e = R * (1 - 1 / (d / R * 0.55 + 1)); W.cam.x = h.x + dx / d * e; W.cam.y = h.y + dy / d * e;
 }
 export function camOutOfBounds() { const h = hardClamp(W.cam.x, W.cam.y); return Math.hypot(W.cam.x - h.x, W.cam.y - h.y); }
 function tap(x: number, y: number) {

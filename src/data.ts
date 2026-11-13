@@ -126,3 +126,30 @@ export const GUILDS = [
   { id: 'g3', name: 'Goat Gang Guild', tag: 'GGG', members: 29, emblem: 'goat', power: 51400, desc: 'Chill dairy farmers. Cheese is life.' },
   { id: 'g4', name: 'Shuttle Seekers', tag: 'SHS', members: 22, emblem: 'i_rocket', power: 44800, desc: 'Racing to the Interplanetary Spaceport.' },
 ];
+
+/** Progressive map reveal: 12 zones, one per level. Everything else (and the wilderness ring) stays under dust fog. */
+export const ZONES: { level: number; name: string; center: [number, number] }[] = [
+  { level: 1, name: 'Home Outpost', center: [9, 9] },
+  { level: 2, name: 'North Fields', center: [0, 0] },
+  { level: 3, name: 'East Fields', center: [0, 0] },
+  { level: 4, name: 'Olympus Ridge', center: [0, 0] },
+  { level: 5, name: 'West Fields', center: [0, 0] },
+  { level: 6, name: 'South Fields', center: [0, 0] },
+  { level: 7, name: 'Valles Canyon', center: [0, 0] },
+  { level: 8, name: 'Olympus Highlands', center: [0, 0] },
+  { level: 9, name: 'Deep Valles', center: [0, 0] },
+  { level: 10, name: 'Polar Ice', center: [0, 0] },
+  { level: 11, name: 'Polar Ice Cap', center: [0, 0] },
+  { level: 12, name: 'Shuttle Landing Zone', center: [0, 0] },
+];
+/** zone index for a tile (-1 = wilderness outside the playable map, never revealed) */
+export function zoneOf(i: number, j: number) {
+  if (!inMap(i, j)) return -1;
+  if (i >= 3 && i <= 15 && j >= 3 && j <= 15) return 0;
+  if (i >= -2 && i <= 20 && j >= -2 && j <= 20) { const dx = i - j, dy = i + j - 18; if (dy <= -Math.abs(dx)) return 1; if (dx >= Math.abs(dy)) return 2; if (-dx >= Math.abs(dy)) return 4; return 5; }
+  const r = regionOf(i, j); const d = Math.max(-2 - i, i - 20, -2 - j, j - 20); const inner = d <= 4;
+  if (r === 1) return inner ? 3 : 7; if (r === 2) return inner ? 6 : 8; if (r === 3) return inner ? 9 : 10; return 11;
+}
+// zone centres = mean of their tiles
+{ const acc = ZONES.map(() => [0, 0, 0]); for (let i = MAP_MIN; i < MAP_MAX; i++) for (let j = MAP_MIN; j < MAP_MAX; j++) { const z = zoneOf(i, j); acc[z][0] += i + 0.5; acc[z][1] += j + 0.5; acc[z][2]++; }
+  ZONES.forEach((z, k) => { if (k && acc[k][2]) z.center = [acc[k][0] / acc[k][2], acc[k][1] / acc[k][2]]; }); }
