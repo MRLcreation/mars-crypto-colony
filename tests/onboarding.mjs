@@ -96,7 +96,7 @@ async function run(vp) {
 
   const snapped = new Set();
   let stall = 0, lastKey = '', stepsTaken = 0;
-  const MAX = 90;
+  const MAX = 130; // level-3 lands near step 89; need Continue + bakery + bake after that
   for (let k = 0; k < MAX; k++) {
     let i = await info();
     if (i.done && i.level >= 3) { ok(tag, `guide complete at L${i.level} after ${k} actions`); break; }

@@ -1,0 +1,22 @@
+// CPU profile of the render loop (mobile, 4x CPU throttle): idle + pan. Usage: URL=http://localhost:4181/ node tests/profile.mjs
+import { chromium } from '@playwright/test';
+const URL = process.env.URL || 'http://localhost:4181/'; const VP = process.env.VP || 'mobile';
+const vp = VP === 'mobile' ? { width: 390, height: 844, dpr: 2, m: true } : { width: 1920, height: 1080, dpr: 1, m: false };
+const b = await chromium.launch(); const ctx = await b.newContext({ viewport: { width: vp.width, height: vp.height }, deviceScaleFactor: vp.dpr, isMobile: vp.m, hasTouch: vp.m });
+const p = await ctx.newPage(); const cdp = await ctx.newCDPSession(p);
+await p.addInitScript(() => { try { if (!sessionStorage.getItem('k')) { localStorage.clear(); sessionStorage.setItem('k', 1); } } catch {} });
+await p.goto(URL); await p.waitForSelector('#splash.ready', { timeout: 60000 }); await p.evaluate(() => document.getElementById('play').click()); await p.waitForTimeout(2500);
+if (process.env.SKIP) await p.evaluate(() => document.querySelector('[data-a="tut-skip"]')?.click());
+await cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.THROTTLE || 4) });
+await cdp.send('Profiler.enable'); await cdp.send('Profiler.setSamplingInterval', { interval: 200 }); await cdp.send('Profiler.start');
+const fr = p.evaluate(() => new Promise(r => { const a = []; let l = 0; const t0 = performance.now(); const f = t => { if (l) a.push(t - l); l = t; if (t - t0 < 6000) requestAnimationFrame(f); else r(a); }; requestAnimationFrame(f); }));
+await p.waitForTimeout(3000);
+await p.mouse.move(100, 400); await p.mouse.down(); for (let k = 0; k < 40; k++) { await p.mouse.move(100 + k * 6, 400 + k * 3); await p.waitForTimeout(16); } await p.mouse.up();
+const a = await fr; const { profile } = await cdp.send('Profiler.stop');
+const self = new Map(); const byId = new Map(profile.nodes.map(n => [n.id, n]));
+const dts = profile.timeDeltas; let total = 0;
+profile.samples.forEach((id, k) => { const n = byId.get(id); const f = n.callFrame; const key = `${f.functionName || '(anon)'} ${f.url.split('/').pop()}:${f.lineNumber}`; const d = dts[k] || 0; total += d; self.set(key, (self.get(key) || 0) + d); });
+const top = [...self.entries()].sort((x, y) => y[1] - x[1]).slice(0, 35);
+console.log('fps', (a.length / 6).toFixed(1), 'avg', (a.reduce((x, y) => x + y, 0) / a.length).toFixed(1));
+for (const [k, v] of top) console.log((v / total * 100).toFixed(1).padStart(5) + '%', k);
+await b.close();
