@@ -8,12 +8,13 @@
  */
 import { S, save, replaceState, freshState, SAVE_KEY, emit, addCoins, addMars, colonyValue, DAILY } from './state';
 import { TG, inTelegram } from './telegram';
+import { CATALOG } from './data';
 
 const API = ((import.meta as any).env?.VITE_API_URL || '').replace(/\/$/, '') + '/api';
 const K = { tok: 'mcc_api_tok_' + SAVE_KEY, ver: 'mcc_api_ver_' + SAVE_KEY, forced: 'mcc_api_forced_' + SAVE_KEY, adopt: 'mcc_api_adopt_' + SAVE_KEY, ann: 'mcc_seen_ann' };
 const ls = { get: (k: string) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k: string, v: string) => { try { localStorage.setItem(k, v); } catch {} }, del: (k: string) => { try { localStorage.removeItem(k); } catch {} } };
 
-export interface Grant { id: number; currency: 'coins' | 'mars' | 'gems'; amount: number; reason: string }
+export interface Grant { id: number; currency: 'coins' | 'mars' | 'gems' | 'nft'; amount: number; reason: string; item?: string | null }
 export interface LbRow { id: number; name: string; level: number; value: number; photo_url?: string; guild?: string; me?: boolean }
 export const CLOUD = {
   online: false, uid: 0, wallet: '' as string | null, version: Number(ls.get(K.ver) || 0), lastSync: 0, banned: false, invites: -1,
@@ -95,11 +96,16 @@ export async function cloudBoot() {
 const applied = (): number[] => ((S as any).srvApplied ||= []);
 /** Records a server grant as applied. Returns false if it was already applied (caller must not credit again). */
 export function markGrantApplied(id: number) { const a = applied(); if (a.includes(id)) return false; a.push(id); if (a.length > 300) a.splice(0, a.length - 300); return true; }
-function applyGrants(list: Grant[]) {
+export function applyGrants(list: Grant[]) {
   let n = 0;
   for (const g of list || []) {
     if (!markGrantApplied(g.id)) continue; n++;
     const amt = Number(g.amount);
+    if (g.currency === 'nft') { // server-granted NFT (referral milestone): add it to the collection once
+      const c = CATALOG.find(x => x.id === g.item); if (!c) continue;
+      for (let k = 0; k < Math.max(1, Math.min(5, amt)); k++) S.inv.push({ uid: S.nextId++, cat: c.id });
+      emit('toast', `${g.reason}: ${c.name} NFT added to your collection`, 'sold'); emit('nft-grant', c.id); continue;
+    }
     if (g.currency === 'coins') { addCoins(amt, g.reason); if (amt > 0) emit('coinburst', amt); }
     else if (g.currency === 'mars') addMars(amt, g.reason);
     emit('toast', `${g.reason}: ${amt > 0 ? '+' : ''}${amt.toLocaleString('en-US')} ${g.currency === 'mars' ? 'MARS' : 'coins'}`, g.currency === 'mars' ? 'mars' : 'coin');
@@ -211,7 +217,12 @@ function injectCss() {
   .mcc-note b{font-family:'Lilita One','Baloo 2',sans-serif;font-weight:400;font-size:15px;letter-spacing:.3px;display:block}
   .mcc-note small{display:block;font-size:13px;line-height:1.3;opacity:.92;white-space:pre-line}
   .mcc-note .k{font-size:10px;letter-spacing:1.2px;opacity:.7;text-transform:uppercase}
-  .mcc-note button{margin-left:auto;flex:none;border:0;background:rgba(255,255,255,.16);color:#fff;border-radius:10px;width:28px;height:28px;font-size:16px;cursor:pointer}
+  .mcc-note button{margin-left:auto;flex:none;border:0;background:rgba(255,255,255,.16);color:#fff;border-radius:12px;width:34px;height:34px;font-size:18px;cursor:pointer;position:relative}
+  .mcc-note button::before{content:'';position:absolute;inset:-6px}
+  body:has(.sheet.show) #mcc-notices{opacity:0;pointer-events:none;transition:opacity .2s}
+  #mcc-notices .mcc-note:nth-child(n+2){display:none}
+  @media (max-width:480px){#mcc-notices{top:calc(var(--tg-safe-t,0px) + 60px);width:calc(100vw - 24px)} .mcc-note small{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}}
+  @media (orientation:landscape) and (max-height:520px){#mcc-notices{top:calc(var(--tg-safe-t,0px) + 56px);width:min(440px,calc(100vw - 300px))}}
   @keyframes mccIn{from{opacity:0;transform:translateY(-10px) scale(.96)}}
   #mcc-ban{position:fixed;inset:0;z-index:999;display:grid;place-items:center;background:rgba(8,12,30,.88);color:#fff;font-family:'Baloo 2',system-ui,sans-serif;text-align:center;padding:24px}
   #mcc-ban div{max-width:360px;background:#172a57;border:2px solid rgba(255,255,255,.15);border-radius:20px;padding:24px}
@@ -239,4 +250,47 @@ function showBanned(reason?: string) {
   const d = document.createElement('div'); d.id = 'mcc-ban';
   d.innerHTML = `<div><b>Account suspended</b><p>This colony account has been suspended${reason ? ': ' + escH(reason) : ''}.</p><p style="opacity:.7;font-size:13px">If you think this is a mistake, contact support.</p></div>`;
   document.body.appendChild(d);
+}
+
+// ---------------------------------------------------------------- guilds + referral info (server-backed, online only)
+export interface GuildRow { id: number; name: string; tag: string; emblem: string; description: string; chest: number; chest_goal: number; member_cap: number; members: number; power: number; rank: number; me?: boolean; role?: string; donated?: number }
+export interface GuildMember { id: number; name: string; level: number; value: number; role: string; donated: number; me?: boolean }
+export const GUILD = {
+  at: 0, loading: false, error: '',
+  list: [] as GuildRow[], total: 0,
+  mine: null as null | GuildRow, members: [] as GuildMember[], chestClaimed: false, chestMars: 25,
+  settings: { createCost: 500, donate: 100, cap: 50, chestMars: 25, emblems: [] as string[] },
+};
+export const REFS = { at: 0, qualified: 0, rewarded: 0, invites: 0, tiers: [] as { n: number; label: string; claimed: string | null }[] };
+export const cloudReady = () => CLOUD.online && !!token;
+/** Generic authenticated call for game features (returns null when offline). */
+export async function cloudCall(method: string, path: string, body?: any) {
+  if (!CLOUD.online) return null;
+  try { return await call(method, path, body, { timeout: 8000 }); } catch { return null; }
+}
+/** Refreshes guild list + my guild. Resolves true if anything changed. */
+export async function refreshGuilds(): Promise<boolean> {
+  if (!CLOUD.online || GUILD.loading) return false;
+  GUILD.loading = true;
+  try {
+    const [l, m] = await Promise.all([call('GET', '/guilds/leaderboard?limit=30'), token ? call('GET', '/guilds/mine') : Promise.resolve(null as any)]);
+    const g = await call('GET', '/guilds').catch(() => null);
+    if (l.status !== 200) { GUILD.error = 'Guild server unavailable'; return true; }
+    GUILD.list = l.j.rows || []; GUILD.error = '';
+    if (g && g.status === 200) { GUILD.total = g.j.total; GUILD.settings = { ...GUILD.settings, ...(g.j.settings || {}) }; }
+    if (m && m.status === 200) {
+      GUILD.mine = m.j.guild || null; GUILD.members = m.j.members || []; GUILD.chestClaimed = !!m.j.chestClaimed; GUILD.chestMars = m.j.chestMars || 25;
+      const want = GUILD.mine ? String(GUILD.mine.id) : null;
+      if (S.guild !== want || (GUILD.mine && S.guildName !== GUILD.mine.name)) { S.guild = want; S.guildName = GUILD.mine?.name; if (GUILD.mine) { S.guildChest = GUILD.mine.chest; S.guildDonated = GUILD.mine.donated || 0; } save(); }
+    }
+    GUILD.at = Date.now(); return true;
+  } catch { GUILD.error = 'Guild server unavailable'; return true; }
+  finally { GUILD.loading = false; }
+}
+export async function refreshRefs(): Promise<boolean> {
+  if (!cloudReady()) return false;
+  const r = await cloudCall('GET', '/referrals'); if (!r || r.status !== 200) return false;
+  Object.assign(REFS, { at: Date.now(), qualified: r.j.qualified || 0, rewarded: r.j.rewarded || 0, invites: r.j.invites || 0, tiers: r.j.tiers || [] });
+  poll().catch(() => {}); // pick up any tier grant the server just issued
+  return true;
 }

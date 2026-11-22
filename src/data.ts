@@ -124,12 +124,14 @@ export const RARITY_COLORS: Record<Rarity, string> = { Common: '#9fb3c8', Rare: 
 
 export const DEMO_NAMES = ['NovaFarmer', 'RedDustRick', 'SatoshiOnMars', 'OlympusQueen', 'HodlHarvester', 'CraterChad', 'LunaLlama', 'GweiGoatKing', 'PhobosPhil', 'DeimosDiva',
   'BlockBarn', 'MinerMira', 'ValleyViking', 'PolarPete', 'CornCoinCarl', 'ZetaZara', 'RoverRaj', 'DroneDana', 'HashHana', 'MarsMaxi'];
-export const GUILDS = [
-  { id: 'g1', name: 'Red Planet DAO', tag: 'RPD', members: 48, emblem: 'i_shield', power: 98200, desc: 'Top-ranked farming alliance. Daily co-op orders.' },
-  { id: 'g2', name: 'Olympus Miners', tag: 'OLM', members: 36, emblem: 'i_pick', power: 76500, desc: 'MARS mining specialists sharing hash boosts.' },
-  { id: 'g3', name: 'Goat Gang Guild', tag: 'GGG', members: 29, emblem: 'goat', power: 51400, desc: 'Chill dairy farmers. Cheese is life.' },
-  { id: 'g4', name: 'Shuttle Seekers', tag: 'SHS', members: 22, emblem: 'i_rocket', power: 44800, desc: 'Racing to the Interplanetary Spaceport.' },
+/** Referral milestone rewards, granted by the server (KEEP IN SYNC with REFERRAL_TIERS in server/rules.mjs). */
+export const REF_TIERS: { n: number; label: string; mars?: number; nft?: string }[] = [
+  { n: 3, mars: 10, label: '10 MARS' },
+  { n: 5, nft: 'c_hero', label: 'Rare colonist NFT' },
+  { n: 10, mars: 50, nft: 's_racer', label: 'Epic Nebula Racer + 50 MARS' },
 ];
+/** Guild emblems players can pick (server/rules.mjs GUILD.emblems). */
+export const GUILD_EMBLEMS = ['i_shield', 'i_pick', 'goat', 'i_rocket', 'i_star', 'i_trophy', 'wheat', 'i_globe'];
 
 /** Progressive map reveal: 12 zones, one per level. Everything else (and the wilderness ring) stays under dust fog. */
 export const ZONES: { level: number; name: string; center: [number, number] }[] = [

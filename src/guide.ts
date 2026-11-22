@@ -627,6 +627,7 @@ function placeCard(r: DOMRect | null) {
     el.style.bottom = navH + 'px';
     el.style.top = 'auto';
   }
+  el.classList.toggle('at-top', preferTop); // phones: a top card keeps clear of the right-side rail
   // After layout, if the card still overlaps the target, flip.
   if (r) {
     const cr = el.getBoundingClientRect();
@@ -634,6 +635,7 @@ function placeCard(r: DOMRect | null) {
     if (overlap) {
       if (preferTop) { el.style.top = 'auto'; el.style.bottom = navH + 'px'; }
       else { el.style.bottom = 'auto'; el.style.top = Math.max(hudH, 8) + 'px'; }
+      el.classList.toggle('at-top', !preferTop);
     }
     // horizontal: on desktop keep centered; on mobile full width already via CSS
     const cr2 = el.getBoundingClientRect();
