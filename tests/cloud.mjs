@@ -13,7 +13,7 @@ const { createApp } = await import('../server/index.mjs');
 const app = await createApp({ databaseUrl: ADMIN_URL.replace(/\/[^/]*$/, '/' + dbName) });
 const srv = app.listen(0); const BASE = `http://127.0.0.1:${srv.address().port}`;
 const { q, pool } = await import('../server/db.mjs');
-mkdirSync('screenshots', { recursive: true });
+mkdirSync('screenshots/mobile', { recursive: true });
 const b = await chromium.launch(); let failed = false;
 const log = (...a) => console.log('  ', ...a);
 try {
@@ -76,8 +76,16 @@ try {
   await q(`INSERT INTO events (kind, title, body, ends_at) VALUES ('event','Red Harvest Festival','Harvest crops this week to fill the community silo. Top colonies win the Golden Rocket trophy.', now() + interval '6 days')`);
   await q(`UPDATE users SET flags = '{"anticheat":2,"lastViolation":"coins jump 48210 in 12s"}' WHERE display_name = 'PhobosPete'`);
 
+  // real guilds owned by seeded players
+  const gid = {};
+  for (const [nm, tag, em, owner, members] of [['Red Planet DAO', 'RPD', 'i_shield', 'SatoshiMars', ['Nova', 'CraterQueen', 'IceMiner']], ['Olympus Miners', 'OLM', 'i_pick', 'Olympus', ['DustRider', 'Valles']], ['Goat Gang', 'GGG', 'goat', 'RoverRita', []]]) {
+    const o = (await q('SELECT id FROM users WHERE display_name = $1', [owner])).rows[0].id;
+    const g = (await q(`INSERT INTO guilds (name, tag, emblem, owner_id, description, chest) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id`, [nm, tag, em, o, nm === 'Goat Gang' ? 'Chill dairy farmers.' : 'Daily co-op orders and chest runs.', members.length * 900])).rows[0].id; gid[nm] = g;
+    await q(`INSERT INTO guild_members (user_id, guild_id, role) VALUES ($1,$2,'owner')`, [o, g]);
+    for (const m of members) await q(`INSERT INTO guild_members (user_id, guild_id, donated) SELECT id, $2, 300 FROM users WHERE display_name = $1`, [m, g]);
+  }
   const shots = [['dashboard', '#/dashboard', '.kpi'], ['users', '#/users', '#rows tr'], ['user_detail', `#/users/${uid}`, '.tabs'], ['topups', '#/topups', '.tabs'], ['missions', '#/missions', 'table'],
-    ['events', '#/events', 'table'], ['leaderboard', '#/leaderboard', 'table'], ['audit', '#/audit', 'table'], ['guilds', '#/guilds', '.card']];
+    ['events', '#/events', 'table'], ['leaderboard', '#/leaderboard', 'table'], ['audit', '#/audit', 'table'], ['guilds', '#/guilds', '.card'], ['guild_detail', '#/guilds/1', 'table'], ['referrals', '#/referrals', '.card']];
   for (const [n, h, sel] of shots) { await a.goto(BASE + '/admin/' + h); await a.waitForSelector(sel); await a.waitForTimeout(400); await a.screenshot({ path: `screenshots/admin_${n}.png`, fullPage: n !== 'users' }); log('admin screenshot', n); }
   await a.goto(BASE + `/admin/#/users/${uid}`); await a.waitForSelector('.tabs'); await a.click('.tabs button[data-t="1"]'); await a.waitForTimeout(300); await a.screenshot({ path: 'screenshots/admin_user_ledger.png', fullPage: true });
   await a.click('[data-x="grant"]'); await a.waitForTimeout(300); await a.screenshot({ path: 'screenshots/admin_grant_modal.png' });
@@ -94,6 +102,42 @@ try {
   await p.evaluate(() => document.querySelector('[data-nav="community"]')?.click()); await p.waitForTimeout(800);
   const lbText = await p.evaluate(() => document.querySelector('.lb')?.textContent || ''); assert.ok(lbText.includes('SatoshiMars') || lbText.includes('Nova'), 'live leaderboard shows real players');
   await p.screenshot({ path: 'screenshots/cloud_leaderboard.png' }); log('live leaderboard shown in Community panel');
+  // real guilds in the game: list from the server, join, member list, donation recorded server-side
+  await p.evaluate(() => document.querySelector('[data-a="tab"][data-t="guilds"]')?.click());
+  await p.waitForFunction(() => (document.querySelector('.sheet-body')?.textContent || '').includes('Red Planet DAO'), null, { timeout: 10000 });
+  let gtxt = await p.evaluate(() => document.querySelector('.sheet-body').textContent); assert.ok(!gtxt.includes('demo guild'), 'no demo guilds');
+  const glb = await fetch(BASE + '/api/guilds/leaderboard').then(r => r.json()); const order = glb.rows.map(r => r.name);
+  assert.ok(glb.rows[0].power >= glb.rows[1].power && glb.rows[1].power >= glb.rows[2].power, 'server ranks by member power');
+  assert.ok(gtxt.indexOf(order[0]) < gtxt.indexOf(order[1]) && gtxt.indexOf(order[1]) < gtxt.indexOf(order[2]), 'guild ranking ordered by member power');
+  await p.screenshot({ path: 'screenshots/cloud_guilds_list.png' });
+  await p.evaluate(g => document.querySelector(`[data-a="join-guild"][data-g="${g}"]`)?.click(), gid['Olympus Miners']);
+  await p.waitForFunction(() => (document.querySelector('.sheet-body')?.textContent || '').includes('Guild chest'), null, { timeout: 10000 });
+  const mem = (await q('SELECT guild_id FROM guild_members WHERE user_id = $1', [uid])).rows[0]; assert.equal(mem?.guild_id, gid['Olympus Miners'], 'joined on the server');
+  gtxt = await p.evaluate(() => document.querySelector('.sheet-body').textContent); assert.ok(gtxt.includes('Olympus') && gtxt.includes('(you)'), 'member list shows real members');
+  const coins0 = await p.evaluate(() => window.__mcc.S.coins);
+  await p.evaluate(() => document.querySelector('[data-a="donate"]')?.click()); await p.waitForTimeout(1500);
+  const chest = (await q('SELECT chest FROM guilds WHERE id = $1', [gid['Olympus Miners']])).rows[0].chest; assert.equal(chest, 2 * 900 + 100, 'donation recorded on the server');
+  assert.equal(await p.evaluate(() => window.__mcc.S.coins), coins0 - 100, 'donation spent coins once');
+  await p.screenshot({ path: 'screenshots/cloud_guild_member.png' }); log('guilds: listed, joined, donated (server-backed)');
+  await p.evaluate(() => document.querySelector('[data-a="tab"][data-t="referral"]')?.click()); await p.waitForTimeout(1200);
+  const rtxt = await p.evaluate(() => document.querySelector('.sheet-body').textContent); assert.ok(rtxt.includes('Rare colonist NFT') && rtxt.includes('counted for tiers'), 'referral tiers from server');
+  await p.screenshot({ path: 'screenshots/cloud_referral.png' });
+  // small phone (360x640): guild screens online, no horizontal overflow
+  for (const [vw, vh] of [[360, 640], [844, 390]]) {
+    const mctx = await b.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 2, isMobile: true, hasTouch: true }); const m = await mctx.newPage();
+    m.on('pageerror', e => errs.push('mobile pageerror: ' + e.message));
+    await m.goto(BASE + '/?debug=1'); await m.waitForSelector('#splash.ready', { timeout: 20000 }); await m.click('#play', { force: true }); await m.waitForTimeout(1200);
+    await m.evaluate(() => { document.querySelector('[data-a="tut-skip"]')?.click(); window.__mcc?.guide?.skip?.(); });
+    await m.evaluate(() => document.querySelector('[data-nav="community"]')?.click()); await m.waitForTimeout(500);
+    await m.evaluate(() => document.querySelector('[data-a="tab"][data-t="guilds"]')?.click());
+    await m.waitForFunction(() => (document.querySelector('.sheet-body')?.textContent || '').includes('Red Planet DAO'), null, { timeout: 10000 });
+    const ov = await m.evaluate(() => { const b = document.querySelector('.sheet-body'); return b.scrollWidth - b.clientWidth; }); assert.ok(ov <= 2, 'guild sheet has no horizontal overflow at ' + vw);
+    await m.waitForTimeout(400); await m.screenshot({ path: `screenshots/mobile/after_${vw}x${vh}_guilds_online.png` });
+    await m.evaluate(() => { const b = document.querySelector('.sheet-body'); b.scrollTop = b.scrollHeight; }); await m.waitForTimeout(300);
+    await m.screenshot({ path: `screenshots/mobile/after_${vw}x${vh}_guilds_found.png` });
+    await mctx.close();
+  }
+  log('mobile guild screens captured');
   if (errs.length) { console.log(errs.join('\n')); throw new Error('page errors'); }
   console.log('\ncloud e2e passed');
 } catch (e) { failed = true; console.error('\nFAILED:', e); }

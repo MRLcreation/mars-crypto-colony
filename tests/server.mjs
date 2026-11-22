@@ -12,7 +12,7 @@ const root = new pg.Client({ connectionString: ADMIN_URL }); await root.connect(
 const DB_URL = ADMIN_URL.replace(/\/[^/]*$/, '/' + dbName);
 const BOT = '123456:TEST-BOT-TOKEN';
 const TREASURY = '0x1111111111111111111111111111111111111111';
-Object.assign(process.env, { JWT_SECRET: 'test-secret', ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct horse battery', TELEGRAM_BOT_TOKEN: BOT, TREASURY_ADDRESS: TREASURY, SAVE_MIN_INTERVAL_MS: '0' });
+Object.assign(process.env, { JWT_SECRET: 'test-secret', ADMIN_USERNAME: 'admin', ADMIN_PASSWORD: 'correct horse battery', TELEGRAM_BOT_TOKEN: BOT, TREASURY_ADDRESS: TREASURY, SAVE_MIN_INTERVAL_MS: '0', REFERRAL_MIN_AGE_MIN: '0' });
 
 const { createApp } = await import('../server/index.mjs');
 const chain = await import('../server/chain.mjs');
@@ -28,6 +28,7 @@ const req = async (method, path, { body, token, cookie, csrf, headers = {} } = {
 };
 const fresh = (over = {}) => ({ v: 1, name: 'Tester', coins: 1250, mars: 48, xp: 0, level: 1, items: {}, objects: [{ t: 'hq' }], owned: Array(36).fill('0,0'), inv: [], savedAt: Date.now(), ...over });
 const device = async (extra = {}) => (await req('POST', '/api/auth/device', { body: { name: 'Tester', ...extra } })).j;
+const dbc = new pg.Client({ connectionString: DB_URL }); await dbc.connect();
 const push = (token, baseVersion, state, colonyValue) => req('POST', '/api/save', { token, body: { baseVersion, state, meta: { colonyValue } } });
 
 try {
@@ -38,6 +39,10 @@ try {
     const lv = [...data.slice(data.indexOf('export const LEVELS')).matchAll(/reward: (\d+), mars: (\d+)/g)].slice(0, 12);
     assert.deepEqual(lv.map(m => +m[1]), rules.LEVEL_REWARD); assert.deepEqual(lv.map(m => +m[2]), rules.LEVEL_MARS);
     const pk = [...cfg.matchAll(/\{ usdt: (\d+), coins: (\d+)/g)].map(m => ({ usdt: +m[1], coins: +m[2] })); assert.deepEqual(pk, rules.PACKAGES);
+    const rt = data.slice(data.indexOf('export const REF_TIERS'), data.indexOf('];', data.indexOf('export const REF_TIERS')));
+    assert.deepEqual([...rt.matchAll(/\{ n: (\d+)(?:, mars: (\d+))?(?:, nft: '([a-z_]+)')?/g)].map(m => ({ n: +m[1], mars: +(m[2] || 0), nft: m[3] || null })), rules.REFERRAL_TIERS.map(x => ({ n: x.n, mars: x.mars || 0, nft: x.nft || null })));
+    for (const x of rules.REFERRAL_TIERS) if (x.nft) assert.ok(data.includes(`id: '${x.nft}'`), 'tier NFT exists in catalog: ' + x.nft);
+    const ge = JSON.parse(data.match(/GUILD_EMBLEMS = (\[[^\]]+\])/)[1].replace(/'/g, '"')); assert.deepEqual(ge, rules.GUILD.emblems);
     const daily = readFileSync(new URL('../src/state.ts', import.meta.url), 'utf8'); for (const k of rules.MISSION_METRICS) assert.ok(daily.includes(`bump('${k}'`) || readFileSync(new URL('../src/game.ts', import.meta.url), 'utf8').includes(`bump('${k}'`), 'metric tracked: ' + k);
   });
   await t('health + static game + admin redirect', async () => {
@@ -198,11 +203,92 @@ try {
     const c = (await req('GET', '/api/config')).j; assert.equal(c.missions.find(m => m.key === 'harvest').goal, 25); assert.ok(c.events.some(e => e.title === 'Double XP weekend'));
     assert.equal(c.payments.evm, true);
   });
-  await t('guilds', async () => {
-    const g = await req('POST', '/api/guilds', { token: A.token, body: { name: 'Red Miners', tag: 'RED' } }); assert.equal(g.status, 200);
+  await t('guilds: create/join/leave, caps, one guild per player, ownership hand-over, leaderboard by member score', async () => {
+    const lvl = async (who, level, value) => dbc.query('UPDATE users SET level=$2, colony_value=$3, coins=5000 WHERE id=$1', [who.user.id, level, value]);
+    const L1 = await device(); await lvl(L1, 1, 10);
+    assert.equal((await req('POST', '/api/guilds', { token: L1.token, body: { name: 'Too Early' } })).status, 403);   // level gate
+    await lvl(A, 4, 9000); await lvl(B, 3, 4000);
+    assert.equal((await req('POST', '/api/guilds', { token: A.token, body: { name: 'x' } })).status, 400);
+    assert.equal((await req('POST', '/api/guilds', { token: A.token, body: { name: 'Bad!Name' } })).status, 400);
+    const g = await req('POST', '/api/guilds', { token: A.token, body: { name: 'Red Miners', tag: 'RED', emblem: 'i_pick' } }); assert.equal(g.status, 200, JSON.stringify(g.j));
+    assert.equal(g.j.guild.emblem, 'i_pick'); assert.equal(g.j.cost, 500);
+    assert.equal((await req('POST', '/api/guilds', { token: A.token, body: { name: 'Second Guild' } })).status, 409);      // one guild per player
     assert.equal((await req('POST', `/api/guilds/${g.j.guild.id}/join`, { token: B.token })).status, 200);
-    const mine = (await req('GET', '/api/guilds/mine', { token: B.token })).j; assert.equal(mine.members.length, 2);
-    assert.equal((await req('POST', '/api/guilds', { token: B.token, body: { name: 'Red Miners' } })).status, 409);
+    assert.equal((await req('POST', `/api/guilds/${g.j.guild.id}/join`, { token: B.token })).status, 200);              // idempotent
+    let mine = (await req('GET', '/api/guilds/mine', { token: B.token })).j; assert.equal(mine.members.length, 2); assert.equal(mine.guild.power, 13000); assert.equal(mine.guild.role, 'member');
+    assert.equal((await req('POST', '/api/guilds', { token: B.token, body: { name: 'red miners' } })).status, 409);    // in a guild (and name taken, case-insensitive)
+    // a second guild with a weaker member -> leaderboard ordered by summed member colony value
+    const C = await device(); await lvl(C, 2, 20000);
+    const g2 = await req('POST', '/api/guilds', { token: C.token, body: { name: 'Olympus Crew', tag: 'OLY' } }); assert.equal(g2.status, 200);
+    assert.equal((await req('POST', '/api/guilds', { token: L1.token, body: { name: 'Olympus CREW' } })).status, 403);
+    let lb = (await req('GET', '/api/guilds/leaderboard', { token: B.token })).j;
+    assert.deepEqual(lb.rows.map(r => [r.name, r.rank, r.members, r.power]), [['Olympus Crew', 1, 1, 20000], ['Red Miners', 2, 2, 13000]]); assert.equal(lb.me.name, 'Red Miners'); assert.equal(lb.rows[1].me, true);
+    const list = (await req('GET', '/api/guilds?q=oly')).j; assert.equal(list.guilds.length, 1); assert.equal(list.total, 2);
+    assert.equal((await req('POST', `/api/guilds/${g2.j.guild.id}/join`, { token: B.token })).status, 409);            // must leave first
+    // member cap
+    await dbc.query('UPDATE guilds SET member_cap = 1 WHERE id = $1', [g2.j.guild.id]);
+    assert.equal((await req('POST', `/api/guilds/${g2.j.guild.id}/join`, { token: L1.token })).status, 409);
+    await dbc.query('UPDATE guilds SET member_cap = 50 WHERE id = $1', [g2.j.guild.id]);
+    // chest: donations need synced coins; full chest pays MARS once per account via the ledger
+    assert.equal((await req('POST', '/api/guilds/donate', { token: B.token, body: { amount: 5000 } })).status, 400);
+    let d = await req('POST', '/api/guilds/donate', { token: B.token, body: { amount: 100 } }); assert.equal(d.status, 200); assert.equal(d.j.chest, 100);
+    assert.equal((await req('POST', '/api/guilds/chest', { token: B.token })).status, 409);
+    await dbc.query('UPDATE guilds SET chest = chest_goal WHERE id = $1', [g.j.guild.id]);
+    const c1 = await req('POST', '/api/guilds/chest', { token: B.token }); assert.equal(c1.status, 200); assert.ok(c1.j.grants.some(x => x.id === c1.j.grantId && x.currency === 'mars' && x.amount === 25));
+    assert.equal((await req('POST', '/api/guilds/chest', { token: B.token })).status, 409);                         // only once
+    assert.ok((await req('GET', '/api/guilds/mine', { token: B.token })).j.chestClaimed);
+    // owner leaves -> B becomes owner; B leaves -> empty guild disbanded
+    let r = await req('POST', '/api/guilds/leave', { token: A.token }); assert.equal(r.j.newOwner, B.user.id);
+    mine = (await req('GET', '/api/guilds/mine', { token: B.token })).j; assert.equal(mine.guild.role, 'owner');
+    r = await req('POST', '/api/guilds/leave', { token: B.token }); assert.equal(r.j.disbanded, true);
+    assert.equal((await req('GET', '/api/guilds/mine', { token: B.token })).j.guild, null);
+    // re-found for the admin checks
+    const g3 = await req('POST', '/api/guilds', { token: A.token, body: { name: 'Red Miners', tag: 'RED' } }); assert.equal(g3.status, 200);
+    assert.equal((await req('POST', `/api/guilds/${g3.j.guild.id}/join`, { token: B.token })).status, 200);
+    // admin sees power, members, can remove a member
+    const ag = (await req('GET', '/admin/api/guilds', { cookie })).j; assert.equal(ag.totals.guilds, 2); const red = ag.rows.find(x => x.name === 'Red Miners'); assert.equal(red.members, 2); assert.equal(red.power, 13000);
+    const det = (await req('GET', `/admin/api/guilds/${red.id}`, { cookie })).j; assert.equal(det.members.length, 2);
+    assert.equal((await req('POST', `/admin/api/guilds/${red.id}/kick`, { cookie, body: { userId: B.user.id } })).status, 403); // CSRF
+    assert.equal((await req('POST', `/admin/api/guilds/${red.id}/kick`, { cookie, csrf, body: { userId: B.user.id } })).status, 200);
+    assert.equal((await req('GET', `/admin/api/guilds/${red.id}`, { cookie })).j.members.length, 1);
+    assert.ok((await req('GET', '/api/leaderboard')).j.rows.find(x => x.id === A.user.id)?.guild === 'RED');
+  });
+  await t('referral tier rewards: MARS + NFTs granted server-side once, anti-cheat filters, admin view', async () => {
+    const R = await device(); let vR = (await push(R.token, 0, fresh({ name: 'Recruiter' }))).j.version;
+    const friends = [];
+    const levelUp = async f => { let r = await push(f.token, 0, fresh({ name: 'F' })); r = await push(f.token, r.j.version, fresh({ name: 'F', xp: 75, level: 3, coins: 1650 })); assert.equal(r.status, 200); };
+    for (let i = 0; i < 3; i++) { const f = await device({ ref: R.user.referralCode }); friends.push(f); await levelUp(f); }
+    let s = (await req('GET', '/api/sync', { token: R.token })).j;
+    const tier3 = s.grants.filter(g => g.reason === 'Referral milestone: 3 friends'); assert.deepEqual(tier3.map(g => [g.currency, g.amount]), [['mars', 10]]);
+    // flagged + banned friends do not count; young accounts do not count while the age rule is on
+    const flagged = await device({ ref: R.user.referralCode }); await levelUp(flagged); await dbc.query(`UPDATE users SET flags = '{"anticheat":2}' WHERE id=$1`, [flagged.user.id]);
+    const banned = await device({ ref: R.user.referralCode }); await levelUp(banned); await dbc.query('UPDATE users SET banned = true WHERE id=$1', [banned.user.id]);
+    process.env.REFERRAL_MIN_AGE_MIN = '10';
+    const f4 = await device({ ref: R.user.referralCode }); await levelUp(f4); const f5 = await device({ ref: R.user.referralCode }); await levelUp(f5);
+    let refs = (await req('GET', '/api/referrals', { token: R.token })).j; assert.equal(refs.rewarded, 7); assert.equal(refs.qualified, 0);
+    assert.ok(!(await req('GET', '/api/sync', { token: R.token })).j.grants.some(g => g.currency === 'nft'));
+    process.env.REFERRAL_MIN_AGE_MIN = '0';
+    refs = (await req('GET', '/api/referrals', { token: R.token })).j; assert.equal(refs.qualified, 5);
+    assert.ok(refs.tiers.find(x => x.n === 5).claimed); assert.equal(refs.tiers.find(x => x.n === 10).claimed, null);
+    s = (await req('GET', '/api/sync', { token: R.token })).j;
+    const nft = s.grants.filter(g => g.currency === 'nft'); assert.deepEqual(nft.map(g => [g.item, g.amount]), [['c_hero', 1]]);
+    // repeated syncs / saves / concurrent catch-ups never duplicate a tier
+    await Promise.all([1, 2, 3, 4].map(() => req('GET', '/api/referrals', { token: R.token })));
+    const cnt = (await dbc.query(`SELECT tier, count(*)::int AS n FROM referral_tier_rewards WHERE user_id=$1 GROUP BY tier ORDER BY tier`, [R.user.id])).rows; assert.deepEqual(cnt, [{ tier: 3, n: 1 }, { tier: 5, n: 1 }]);
+    const led = (await dbc.query(`SELECT currency, item FROM ledger WHERE user_id=$1 AND source='referral' AND reason LIKE 'Referral milestone%' ORDER BY id`, [R.user.id])).rows; assert.deepEqual(led, [{ currency: 'mars', item: null }, { currency: 'nft', item: 'c_hero' }]);
+    // the client acknowledges the grants (NFT added to inventory) -> delivered; MARS allowance raised, no clamp
+    const cur = (await req('GET', '/api/save', { token: R.token })).j.state;
+    const r = await push(R.token, vR, { ...cur, mars: cur.mars + 10, inv: [{ uid: 1, cat: 'c_hero' }], srvApplied: s.grants.map(g => g.id) }); assert.equal(r.status, 200); assert.equal(r.j.corrected, undefined); assert.equal(r.j.grants.length, 0);
+    // banned referrer gets nothing new
+    await dbc.query('UPDATE users SET banned = true WHERE id=$1', [R.user.id]);
+    const api2 = await import('../server/api.mjs'); const { tx } = await import('../server/db.mjs'); assert.deepEqual(await tx(db => api2.grantReferralTiers(db, R.user.id)), []);
+    await dbc.query('UPDATE users SET banned = false WHERE id=$1', [R.user.id]);
+    // admin: dashboard counts, rewards list, user detail, re-check is idempotent + audited
+    const st = (await req('GET', '/admin/api/stats', { cookie })).j; assert.equal(st.social.tier_rewards, 2); assert.equal(st.social.nft_grants, 1);
+    const rr = (await req('GET', '/admin/api/referral-rewards', { cookie })).j; assert.equal(rr.rows.length, 2); assert.equal(rr.top[0].id, R.user.id);
+    const ud = (await req('GET', `/admin/api/users/${R.user.id}`, { cookie })).j; assert.equal(ud.tierRewards.length, 2); assert.equal(ud.qualifiedReferrals, 5);
+    const rc = (await req('POST', `/admin/api/users/${R.user.id}/referral-tiers`, { cookie, csrf })).j; assert.deepEqual(rc.granted, []);
+    const au = (await req('GET', '/admin/api/audit?action=referral', { cookie })).j.rows.map(x => x.action); assert.ok(au.includes('referral.tier_reward') && au.includes('referral.recheck'));
   });
   await t('every admin action is in the audit log; logout ends the session', async () => {
     const a = (await req('GET', '/admin/api/audit', { cookie })).j.rows.map(r => r.action);
@@ -215,6 +301,6 @@ try {
   console.log(`\n${passed} passed`);
 } catch (e) { console.error('\nFAILED:', e); process.exitCode = 1; }
 finally {
-  srv.close(); const { pool } = await import('../server/db.mjs'); await pool?.end();
+  srv.close(); await dbc.end().catch(() => {}); const { pool } = await import('../server/db.mjs'); await pool?.end();
   await root.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {}); await root.end();
 }

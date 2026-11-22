@@ -77,6 +77,11 @@ routes.dashboard = async main => {
     <div class="card kpi good"><img src="/assets/usdt.webp" alt=""><small>Verified revenue</small><b>${usd(s.revenueUsdt)}</b><div class="sub">${fmt(s.verifiedTopups)} on-chain top-ups · ${fmt(s.revenueCoins)} coins</div></div>
     <div class="card kpi ${s.pendingTopups + s.reviewTopups ? 'warn' : ''}"><img src="/assets/i_timer.webp" alt=""><small>Top-ups waiting</small><b>${fmt(s.pendingTopups + s.reviewTopups)}</b><div class="sub">${s.pendingTopups} confirming · ${s.reviewTopups} need review</div></div>
   </div>
+  ${s.social ? `<div class="grid g4" style="margin-top:14px">
+    <div class="card kpi"><img src="/assets/i_shield.webp" alt=""><small>Guilds</small><b>${fmt(s.social.guilds)}</b><div class="sub">${fmt(s.social.guild_members)} players in a guild</div></div>
+    <div class="card kpi"><img src="/assets/i_friends.webp" alt=""><small>Referrals</small><b>${fmt(s.social.referrals)}</b><div class="sub">${fmt(s.social.rewarded)} reached level 3</div></div>
+    <div class="card kpi good"><img src="/assets/i_gift.webp" alt=""><small>Referral tier rewards</small><b>${fmt(s.social.tier_rewards)}</b><div class="sub">${fmt(s.social.nft_grants)} NFTs granted by the server</div></div>
+  </div>` : ''}
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h3>${icon('i_trophy')} Level distribution</h3><div class="bars">${s.levels.map(l => `<div class="bar"><span>Level ${l.level}</span><i style="width:${(l.n / maxLv) * 100}%"></i><b>${fmt(l.n)}</b></div>`).join('')}</div></div>
     <div class="card"><h3>${icon('i_sparkle')} New players · 14 days</h3>${barChart(s.signups, { color: '#3dd6ff' })}<h3 style="margin-top:14px">${icon('i_globe')} Daily active players · 14 days</h3>${barChart(s.activity, { color: '#a78bfa' })}</div>
@@ -123,6 +128,7 @@ async function userDetail(main, id) {
         <span>Level / XP</span><b>${u.level} · ${fmt(u.xp)} XP</b><span>Coins</span><b>${fmt(u.coins)}</b><span>MARS</span><b>${fmt(u.mars)}</b><span>Colony value</span><b>${fmt(u.colony_value)}</b>
         <span>Telegram id</span><b>${u.telegram_id || '—'}</b><span>Wallet (verified)</span><b>${esc(u.wallet_address || '—')}</b><span>TON address</span><b>${esc(u.ton_address || '—')}</b>
         <span>Referral code</span><b>${esc(u.referral_code)}</b><span>Invited by</span><b>${d.referrer ? `<a href="#/users/${d.referrer.id}">${esc(d.referrer.display_name)} (#${d.referrer.id})</a>` : '—'}</b>
+        <span>Referral tiers</span><b>${d.qualifiedReferrals ?? 0} qualified friend(s) · ${(d.tierRewards || []).length ? d.tierRewards.map(t => `<span class="tag violet">${t.tier} friends: ${esc(t.reward?.label || '')}</span>`).join(' ') : 'no tier rewards yet'}</b>
         <span>Guild</span><b>${d.guild ? esc(d.guild.name) + ' [' + esc(d.guild.tag) + '] · ' + esc(d.guild.role) : '—'}</b>
         <span>Joined</span><b>${when(u.created_at)}</b><span>Last seen</span><b>${when(u.last_seen)} (${ago(u.last_seen)})</b><span>Active days</span><b>${d.activeDays}</b>
         <span>Cloud save</span><b>${d.save ? `v${d.save.version} · ${when(d.save.updated_at)}${d.save.force_replace ? ' · <span class="tag yellow">admin change waiting for the game</span>' : ''}` : 'none yet'}</b>
@@ -130,7 +136,7 @@ async function userDetail(main, id) {
       </div></div>
     <div class="card"><h3>Actions</h3><div class="actions">
       <button class="btn green" data-x="grant">Grant coins / MARS</button><button class="btn" data-x="deduct">Deduct coins / MARS</button>
-      <button class="btn" data-x="level">Set level</button><button class="btn" data-x="rename">Rename</button>
+      <button class="btn" data-x="level">Set level</button><button class="btn" data-x="rename">Rename</button><button class="btn" data-x="tiers">Re-check referral tiers</button>
       <button class="btn" data-x="lb">${u.lb_hidden ? 'Show on leaderboard' : 'Hide from leaderboard'}</button>
       ${u.flags?.anticheat ? '<button class="btn" data-x="clear">Clear anti-cheat flags</button>' : ''}
       <button class="btn red" data-x="reset">Reset save</button>${u.banned ? '<button class="btn green" data-x="unban">Unban</button>' : '<button class="btn red" data-x="ban">Ban</button>'}
@@ -141,7 +147,8 @@ async function userDetail(main, id) {
     () => summary ? `<div class="grid g2"><div><h3>Summary</h3><pre class="json">${esc(JSON.stringify(summary, null, 2))}</pre></div><div><h3>Raw save (v${d.save.version})</h3><pre class="json">${esc(JSON.stringify(st, null, 2))}</pre></div></div>` : `<div class="empty">${st?.__reset ? 'Save was reset; waiting for the game to upload a new colony.' : 'No cloud save yet.'}</div>`,
     () => table(['When', 'Currency', 'Amount', 'Reason', 'Source', 'By', 'Delivered'], d.ledger.map(l => [when(l.created_at), l.currency, `<b style="color:${l.amount > 0 ? 'var(--green)' : 'var(--red)'}">${l.amount > 0 ? '+' : ''}${fmt(l.amount)}</b>`, esc(l.reason), `<span class="tag">${esc(l.source)}</span>`, esc(l.actor || ''), l.delivered_at ? ago(l.delivered_at) : '<span class="tag yellow">pending</span>'])),
     () => table(['When', 'Chain', 'USDT', 'Coins', 'Status', 'Tx / order', 'Note'], d.topups.map(t => [when(t.created_at), esc(t.chain), usd(t.amount_usdt), fmt(t.coins), topupTag(t.status), txLink(t), esc(t.error || '')])),
-    () => table(['Friend', 'Level', 'Joined', 'Rewarded'], d.referrals.map(r => [`<a href="#/users/${r.referee_id}">${esc(r.display_name)}</a>`, r.level, when(r.created_at), r.rewarded_at ? when(r.rewarded_at) : '<span class="muted">not yet (level 3)</span>'])),
+    () => table(['Friend', 'Level', 'Joined', 'Rewarded'], d.referrals.map(r => [`<a href="#/users/${r.referee_id}">${esc(r.display_name)}</a>`, r.level, when(r.created_at), r.rewarded_at ? when(r.rewarded_at) : '<span class="muted">not yet (level 3)</span>']))
+      + `<h3 style="margin-top:14px">Tier rewards (server-granted)</h3>` + table(['Tier', 'Friends at grant', 'Reward', 'Ledger', 'When'], (d.tierRewards || []).map(t => [`${t.tier} friends`, t.friends, esc(t.reward?.label || ''), (t.ledger_ids || []).map(x => '#' + x).join(', '), when(t.created_at)])),
     () => table(['When', 'Actor', 'Action', 'Details'], d.audit.map(a => [when(a.created_at), esc(a.actor), `<span class="tag violet">${esc(a.action)}</span>`, `<code>${esc(JSON.stringify(a.details)).slice(0, 220)}</code>`])),
   ];
   const showTab = i => { main.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('on', Number(b.dataset.t) === i)); $('#tab').innerHTML = tabs[i](); };
@@ -156,6 +163,7 @@ async function userDetail(main, id) {
       async f => { await api(`/users/${id}/rename`, { method: 'POST', body: { name: f.name } }); done('Renamed'); }),
     lb: async () => { await run(() => api(`/users/${id}/leaderboard`, { method: 'POST', body: { hidden: !u.lb_hidden } })); done('Leaderboard visibility updated'); },
     clear: async () => { await run(() => api(`/users/${id}/clear-flags`, { method: 'POST' })); done('Flags cleared'); },
+    tiers: async () => { const r = await run(() => api(`/users/${id}/referral-tiers`, { method: 'POST' })); done(r.granted.length ? 'Granted tiers: ' + r.granted.join(', ') : `No new tiers (${r.qualified} qualified friends)`); },
     reset: () => modal(`<h3>Reset this player's colony?</h3><form><p>The player's game will restart from level 1 with a brand-new colony. Real top-up records and the ledger are kept. This cannot be undone.</p><label>Reason<input name="reason" required placeholder="e.g. requested by player"></label><div class="row"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn red" type="submit">Reset save</button></div></form>`,
       async f => { await api(`/users/${id}/reset`, { method: 'POST', body: f }); done('Save reset'); }),
     ban: () => modal(`<h3>Ban ${esc(u.display_name)}</h3><form><label>Reason (shown to the player)<input name="reason" required maxlength="140"></label><div class="row"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn red" type="submit">Ban player</button></div></form>`,
@@ -249,11 +257,35 @@ routes.leaderboard = async main => {
 };
 
 // ---------------- guilds ----------------
-routes.guilds = async main => {
+routes.guilds = async (main, id) => {
+  if (id) {
+    const d = await api('/guilds/' + id); const g = d.guild;
+    main.innerHTML = `<div class="head"><a href="#/guilds" class="btn ghost sm">Back</a><h2>${esc(g.name)} <span class="tag">${esc(g.tag)}</span></h2><span class="sp"></span><button class="btn sm red" id="disband">Disband</button></div>
+      <div class="grid g4"><div class="card kpi"><img src="/assets/${esc(g.emblem)}.webp" alt=""><small>Members</small><b>${d.members.length} / ${g.member_cap}</b><div class="sub">owner ${g.owner_id ? `<a href="#/users/${g.owner_id}">${esc(g.owner || '')}</a>` : '—'}</div></div>
+      <div class="card kpi"><img src="/assets/i_trophy.webp" alt=""><small>Guild power</small><b>${fmt(d.members.filter(m => !m.banned).reduce((a, m) => a + Number(m.value), 0))}</b><div class="sub">sum of member colony value</div></div>
+      <div class="card kpi"><img src="/assets/i_crate.webp" alt=""><small>Chest</small><b>${fmt(g.chest)} / ${fmt(g.chest_goal)}</b><div class="sub">coins donated</div></div>
+      <div class="card kpi"><img src="/assets/i_timer.webp" alt=""><small>Founded</small><b style="font-size:16px">${when(g.created_at)}</b><div class="sub">${esc(g.description || '')}</div></div></div>
+      <div class="card" style="margin-top:14px"><h3>Members</h3>${table(['Player', 'Role', 'Level', 'Colony value', 'Donated', 'Joined', ''], d.members.map(m => [`<a href="#/users/${m.id}">${esc(m.name)}</a>${m.banned ? ' <span class="tag red">banned</span>' : ''}`, `<span class="tag ${m.role === 'owner' ? 'violet' : ''}">${esc(m.role)}</span>`, m.level, fmt(m.value), fmt(m.donated), when(m.joined_at), `<button class="btn sm" data-k="${m.id}">Remove</button>`]))}</div>`;
+    main.querySelectorAll('[data-k]').forEach(b => b.onclick = () => modal(`<h3>Remove player #${esc(b.dataset.k)} from the guild?</h3><form><p>If they own the guild, ownership passes to the strongest member.</p><div class="row"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn red" type="submit">Remove</button></div></form>`, async () => { await api(`/guilds/${g.id}/kick`, { method: 'POST', body: { userId: Number(b.dataset.k) } }); toast('Member removed'); route(); }));
+    $('#disband').onclick = () => modal(`<h3>Disband ${esc(g.name)}?</h3><form><p>All members are removed from the guild.</p><div class="row"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn red" type="submit">Disband</button></div></form>`, async () => { await api('/guilds/' + g.id, { method: 'DELETE' }); toast('Guild disbanded'); location.hash = '#/guilds'; });
+    return;
+  }
   const j = await api('/guilds');
-  main.innerHTML = `<div class="head"><h2>Guilds</h2></div><div class="card">${table(['ID', 'Name', 'Tag', 'Members', 'Owner', 'Created', ''], j.rows.map(g => [`#${g.id}`, `<b>${esc(g.name)}</b>`, `<span class="tag">${esc(g.tag)}</span>`, g.members, g.owner_id ? `<a href="#/users/${g.owner_id}">${esc(g.owner || '')}</a>` : '—', when(g.created_at), `<button class="btn sm red" data-d="${g.id}">Disband</button>`]))}</div>`;
+  main.innerHTML = `<div class="head"><h2>Guilds</h2><span class="muted">${fmt(j.totals.guilds)} guilds · ${fmt(j.totals.members)} members</span><span class="sp"></span><button class="btn sm" id="reload">Refresh</button></div><div class="card">${table(['Rank', 'Name', 'Tag', 'Members', 'Power', 'Chest', 'Owner', 'Created', ''], j.rows.map(g => [`#${g.rank}`, `<a href="#/guilds/${g.id}"><b>${esc(g.name)}</b></a>`, `<span class="tag">${esc(g.tag)}</span>`, `${g.members} / ${g.member_cap}`, fmt(g.power), `${fmt(g.chest)} / ${fmt(g.chest_goal)}${g.chest_claims ? ` · ${g.chest_claims} claimed` : ''}`, g.owner_id ? `<a href="#/users/${g.owner_id}">${esc(g.owner || '')}</a>` : '—', when(g.created_at), `<a class="btn sm" href="#/guilds/${g.id}">Open</a> <button class="btn sm red" data-d="${g.id}">Disband</button>`]))}</div>`;
+  $('#reload').onclick = route;
   main.querySelectorAll('[data-d]').forEach(b => b.onclick = () => modal(`<h3>Disband guild #${esc(b.dataset.d)}?</h3><form><p>All members are removed from the guild.</p><div class="row"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn red" type="submit">Disband</button></div></form>`, async () => { await api('/guilds/' + b.dataset.d, { method: 'DELETE' }); toast('Guild disbanded'); route(); }));
 };
+
+// ---------------- referral rewards ----------------
+routes.referrals = async main => {
+  const j = await api('/referral-rewards');
+  main.innerHTML = `<div class="head"><h2>Referral rewards</h2><span class="sp"></span><button class="btn sm" id="reload">Refresh</button></div>
+    <p class="muted">Tier rewards (MARS and NFTs) are granted by the server once per player per tier, when enough invited friends reach level 3. Friends that are banned, flagged by anti-cheat or younger than the minimum account age do not count.</p>
+    <div class="grid g2"><div class="card"><h3>${icon('i_gift')} Granted tier rewards</h3>${table(['When', 'Player', 'Tier', 'Reward', 'Friends', 'Ledger'], j.rows.map(r => [when(r.created_at), `<a href="#/users/${r.user_id}">${esc(r.name)}</a>${r.banned ? ' <span class="tag red">banned</span>' : ''}`, `${r.tier} friends`, esc(r.reward?.label || ''), r.friends, (r.ledger_ids || []).map(x => '#' + x).join(', ')]))}</div>
+    <div class="card"><h3>${icon('i_friends')} Top referrers</h3>${table(['Player', 'Invited', 'Reached level 3'], j.top.map(r => [`<a href="#/users/${r.id}">${esc(r.name)}</a>`, r.invites, r.rewarded]))}</div></div>`;
+  $('#reload').onclick = route;
+};
+
 
 // ---------------- audit ----------------
 let AP = 1, AQ = '';
