@@ -1,5 +1,5 @@
-import { TECH, BRANCHES, LAB_TIERS, Tech, ZONES, zoneOf, inMap, MAP_MIN, MAP_MAX, A, BUILDINGS, BUILD_ORDER, CATALOG, CROPS, GUILDS, DEMO_NAMES, ITEMS, ItemKey, LEVELS, LEVEL_XP, MARKET_TABS, MAX_LEVEL, RARITY_COLORS, REGIONS, regionOf, CatItem } from './data';
-import { remoteLeaderboard } from './sync'; // [cloud]
+import { TECH, BRANCHES, LAB_TIERS, Tech, ZONES, zoneOf, inMap, MAP_MIN, MAP_MAX, A, BUILDINGS, BUILD_ORDER, CATALOG, CROPS, REF_TIERS, GUILD_EMBLEMS, DEMO_NAMES, ITEMS, ItemKey, LEVELS, LEVEL_XP, MARKET_TABS, MAX_LEVEL, RARITY_COLORS, REGIONS, regionOf, CatItem } from './data';
+import { remoteLeaderboard, GUILD, REFS, refreshGuilds, refreshRefs, cloudCall, cloudReady, applyGrants, CLOUD } from './sync'; // [cloud]
 import { S, save, on, emit, now, DEBUG, TIME_SCALE, Obj, addCoins, addMars, addXp, addItem, canStore, storageCap, storageUsed, population, count, colonyValue,
   hasItems, takeItems, missing, fillOrders, fmt, fmtTime, cropTimeMs, factorySpeed, deliveryMul, miningRate, effect, ensureDaily, bump, DAILY, isOwned, regionUnlocked,
   isRoad, isRevealed, onDeed, xpForCur, xpForNext, resetSave, makeOrder, Tx, rs, hasTech, labObj, rpPerMin, researchMs, accrueRP, penMax, mineCap } from './state';
@@ -699,13 +699,31 @@ function checkListings() {
 // ---------- community ----------
 function demoPlayers() {
   return DEMO_NAMES.map((n, k) => { const v = Math.round(420000 / (1 + k * 0.42) + ((k * 7919) % 5000)); const lvl = Math.max(2, 12 - Math.floor(k / 2));
-    return { name: n, value: v, level: lvl, guild: GUILDS[k % 4].tag, colony: ['Nova Prime', 'Red Haven', 'Satoshi City', 'Olympus Keep', 'Hodl Harbor', 'Crater Town', 'Luna Ranch'][k % 7] + (k > 6 ? ' ' + (k - 5) : ''), demo: true }; });
+    return { name: n, value: v, level: lvl, guild: '—', colony: ['Nova Prime', 'Red Haven', 'Satoshi City', 'Olympus Keep', 'Hodl Harbor', 'Crater Town', 'Luna Ranch'][k % 7] + (k > 6 ? ' ' + (k - 5) : ''), demo: true }; });
 }
 /** Telegram profile photo when available (photo_url is only sent for some clients/privacy settings). */
 const avatarHtml = (cls: string) => tgUser?.photo_url ? `<img class="${cls} tg-photo" src="${esc(tgUser.photo_url)}" alt="" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('img'),{className:'${cls}',src:'${A('hf_hero')}'}))">` : ic('hf_hero', cls);
 /** Referral link: Telegram deep link (startapp=ref_<telegram id>) inside Telegram, web link (?ref=) elsewhere. */
 export const refLink = () => inTelegram && tgUser ? tgAppLink('ref_' + tgUser.id) : tgConfigured() ? tgAppLink('ref_' + S.refCode.replace(/^ref_/, '')) : `${location.origin}${location.pathname}?ref=${S.refCode}`;
-const myGuild = () => GUILDS.find(x => x.id === S.guild) || (S.guild ? { id: S.guild, name: S.guildName || 'My Guild', tag: 'NEW', members: 0, emblem: 'i_star', power: 0, desc: 'Your own alliance.' } : null);
+const myGuild = () => GUILD.mine ? { name: GUILD.mine.name, tag: GUILD.mine.tag } : S.guild && S.guildName && /^\d+$/.test(S.guild) ? { name: S.guildName, tag: '' } : null;
+/** Re-renders the guild/referral tab once fresh server data arrives (only if the player is still looking at it). */
+function liveTab(tab: string, fetcher: () => Promise<boolean>, at: number, maxAge = 15000) {
+  if (Date.now() - at < maxAge) return;
+  fetcher().then(ch => { if (ch && openPanel === 'community' && panelTab === tab) renderPanel(); }).catch(() => {});
+}
+let guildEmblem = 'i_shield'; let guildBusy = false;
+const guildRow = (g: any, join: boolean) => `<div class="guild ${g.me ? 'me' : ''}"><span class="g-rank ${g.rank <= 3 ? 'top' + (g.rank - 1) : ''}">${g.rank}</span><span class="em">${ic(g.emblem || 'i_shield', 'ic em')}</span><div><b>${esc(g.name)} <span class="g-tag">${esc(g.tag)}</span></b><small>${g.members}/${g.member_cap} members · power ${fmt(g.power)}</small>${g.description ? `<small>${esc(g.description)}</small>` : ''}</div>${join ? `<button class="btn primary sm" data-a="join-guild" data-g="${g.id}" ${g.members >= g.member_cap ? 'disabled' : ''}>${g.members >= g.member_cap ? 'Full' : 'Join'}</button>` : g.me ? '<span class="tag">yours</span>' : ''}</div>`;
+/** Runs a guild server action, then refreshes guild data and the panel. Coins are only spent after the server agrees. */
+async function guildAct(method: string, path: string, body: any, ok: (j: any) => void) {
+  if (guildBusy) return; if (!cloudReady()) { toast('Guilds need a connection to the colony server', 'need'); return; }
+  guildBusy = true; renderPanel();
+  try {
+    const r = await cloudCall(method, path, body);
+    if (!r) toast('Colony server unreachable, try again', 'need');
+    else if (r.status === 200 && r.j.ok !== false) { ok(r.j); save(); }
+    else toast(String(r.j?.error || 'Could not do that right now').slice(0, 90), 'need');
+  } finally { guildBusy = false; GUILD.at = 0; await refreshGuilds(); if (openPanel === 'community') renderPanel(); }
+}
 const COMM = {
   leaderboard() {
     // [cloud] live global leaderboard from the backend (src/sync.ts); falls back to the local list below when offline
@@ -737,23 +755,39 @@ const COMM = {
      <p class="muted tiny">The play guide walks you through planting, harvesting, deliveries, goats, the Research Lab and the Bakery (levels 1 to 3).</p>`;
   },
   guilds() {
-    const g = myGuild();
-    if (!g) return `<p>Join an alliance to share a guild chest, compete in guild wars and unlock co-op rewards.</p><div class="guilds">${GUILDS.map(x => `<div class="guild"><span class="em">${ic(x.emblem, 'ic em')}</span><div><b>${x.name} [${x.tag}]</b><small>${x.members} members · power ${fmt(x.power)} · demo guild</small><small>${x.desc}</small></div><button class="btn primary sm" data-a="join-guild" data-g="${x.id}">Join</button></div>`).join('')}</div>
-      <h3>Create a guild</h3><div class="row"><input id="gname" placeholder="Guild name" maxlength="20"><button class="btn cyan sm" data-a="create-guild">Create · ${cur('coins', 500)}</button></div>`;
-    const goal = 5000; const mates = g.members ? Math.floor(((now() / 1000) % 86400) / 25) : 0; const chest = Math.min(goal, S.guildChest + mates);
-    return `<div class="guild me"><span class="em">${ic(g.emblem, 'ic em')}</span><div><b>${esc(g.name)} [${g.tag}]</b><small>${g.members + 1} members · you are a member</small></div><button class="btn ghost xs" data-a="leave-guild">Leave</button></div>
-      <h3>Guild chest</h3><div class="chest">${ic('i_crate', 'ic xl')}<div><div class="bar"><i style="width:${chest / goal * 100}%"></i></div><small>${fmt(chest)} / ${fmt(goal)} coins · you donated ${fmt(S.guildDonated)}${g.members ? ' · guildmates are demo players' : ''}</small></div></div>
-      <div class="row"><button class="btn primary sm" data-a="donate">Donate ${cur('coins', 100)}</button><button class="btn green sm" data-a="chest" ${chest >= goal && !S.chestClaimed ? '' : 'disabled'}>Open chest (+25 MARS)</button></div>
-      ${g.members ? `<h3>Members</h3><div class="lb">${demoPlayers().slice(0, 6).map((p, k) => `<div class="lb-r"><span class="rk">${k + 1}</span><b>${p.name}</b><span class="tag">demo</span><small>Lv ${p.level}</small><span class="v">${fmt(Math.round(p.value / 50))}</span></div>`).join('')}</div>` : ''}`;
+    liveTab('guilds', refreshGuilds, GUILD.at);
+    if (!CLOUD.online) return `<div class="empty-state">${ic('i_shield', 'ic xl')}<b>Guilds are online</b><p class="muted">Guilds are shared with real players on the colony server. Reconnect to the internet to browse, join or found a guild.</p></div>`;
+    if (!GUILD.at) return `<div class="empty-state">${ic('i_shield', 'ic xl')}<b>Loading guilds…</b></div>`;
+    if (GUILD.error && !GUILD.list.length) return `<div class="empty-state">${ic('i_shield', 'ic xl')}<b>${esc(GUILD.error)}</b><button class="btn ghost sm" data-a="guild-refresh">Try again</button></div>`;
+    const g = GUILD.mine; const st = GUILD.settings;
+    const ranking = GUILD.list.length ? `<h3>Guild ranking</h3><p class="muted tiny">Ranked by guild power: the total colony value of every member.</p><div class="guilds">${GUILD.list.slice(0, 15).map(x => guildRow(x, !g)).join('')}</div>` : '';
+    if (!g) {
+      const lock = S.level < 2; const cost = st.createCost;
+      return `<p class="muted">Team up with real players: pool coins into a shared guild chest, climb the guild ranking together and open the chest for MARS.</p>
+        ${GUILD.list.length ? ranking : `<div class="empty-state">${ic('i_shield', 'ic xl')}<b>No guilds yet</b><p class="muted">Be the first to found one.</p></div>`}
+        <h3>Found a guild</h3>
+        <div class="guild-form">
+          <label>Name<input id="gname" placeholder="e.g. Olympus Farmers" maxlength="20" autocomplete="off"></label>
+          <label class="tag-in">Tag<input id="gtag" placeholder="OLY" maxlength="5" autocomplete="off"></label>
+        </div>
+        <div class="emblems">${GUILD_EMBLEMS.map(e => `<button class="emb ${e === guildEmblem ? 'on' : ''}" data-a="guild-emblem" data-e="${e}" aria-label="Emblem">${ic(e, 'ic')}</button>`).join('')}</div>
+        <button class="btn cyan wide" data-a="create-guild" ${lock || guildBusy ? 'disabled' : ''}>${lock ? ic('i_lock', 'ic sm') + ' Reach level 2 to found a guild' : 'Found guild · ' + cur('coins', cost)}</button>`;
+    }
+    const chest = Math.min(g.chest, g.chest_goal); const full = g.chest >= g.chest_goal; const total = Math.max(GUILD.total, GUILD.list.length);
+    return `<div class="guild me head"><span class="em">${ic(g.emblem, 'ic em')}</span><div><b>${esc(g.name)} <span class="g-tag">${esc(g.tag)}</span></b><small>Rank #${g.rank} of ${total} · ${g.members}/${g.member_cap} members · power ${fmt(g.power)}</small><small>You are ${g.role === 'owner' ? 'the founder' : 'a member'}</small></div><button class="btn ghost xs" data-a="leave-guild">Leave</button></div>
+      <h3>Guild chest</h3><div class="chest">${ic('i_crate', 'ic xl')}<div><div class="bar"><i style="width:${chest / g.chest_goal * 100}%"></i></div><small>${fmt(chest)} / ${fmt(g.chest_goal)} coins · you donated ${fmt(g.donated || 0)}</small></div></div>
+      <div class="row two"><button class="btn primary sm" data-a="donate" ${guildBusy ? 'disabled' : ''}>Donate ${cur('coins', st.donate)}</button><button class="btn green sm" data-a="chest" ${full && !GUILD.chestClaimed && !guildBusy ? '' : 'disabled'}>${GUILD.chestClaimed ? 'Chest opened' : `Open chest · ${cur('mars', GUILD.chestMars)}`}</button></div>
+      <h3>Members</h3><div class="lb">${GUILD.members.map((m, k) => `<div class="lb-r ${m.me ? 'me' : ''}"><span class="rk ${k < 3 ? 'top' + k : ''}">${k + 1}</span><b>${esc(m.name)}${m.me ? ' (you)' : ''}</b>${m.role === 'owner' ? '<span class="tag">founder</span>' : ''}<small>Lv ${m.level} · donated ${fmt(m.donated)}</small><span class="v">${fmt(m.value)}</span></div>`).join('')}</div>
+      ${ranking}`;
   },
   referral() {
-    const link = refLink();
+    const link = refLink(); const online = cloudReady(); if (online) liveTab('referral', refreshRefs, REFS.at, 30000); const qual = REFS.qualified;
     return `<div class="ref">${ic('colonist_sci', 'art')}<h3>Invite friends, earn MARS</h3><p>Share your referral link. When friends join and reach level 3, you both earn rewards.</p>
      <div class="copy"><input readonly value="${link}" id="reflink"><button class="btn primary sm" data-a="copy-ref">Copy</button></div>
      ${inTelegram || 'share' in navigator ? `<button class="btn cyan" data-a="share-ref">${inTelegram ? ic('i_plane', 'ic sm') + ' Invite friends on Telegram' : ic('i_share', 'ic sm') + ' Share link'}</button>` : ''}
      ${inTelegram && !tgConfigured() ? '<p class="notice tiny">Bot username not configured yet (<code>VITE_TG_BOT_USERNAME</code>) — links will work once it is set.</p>' : ''}</div>
-     <h3>Reward tiers</h3><div class="tiers">${([[1, '100 coins'], [3, '10 MARS'], [5, 'Rare colonist NFT'], [10, 'Epic Nebula Racer']] as [number, string][]).map(([n, r]) => `<div class="tier"><b>${n} friend${n > 1 ? 's' : ''}</b><span>${r}</span><small>${S.invites}/${n}</small></div>`).join('')}</div>
-     <p class="muted tiny">Friends joined: ${S.invites} — referral tracking activates once the game backend is connected. Copying/sharing your link completes today's "Invite a friend" mission.</p>`;
+     <h3>Reward tiers</h3><div class="tiers"><div class="tier ${REFS.rewarded >= 1 ? 'done' : ''}"><b>Every friend</b><span>100 coins + 5 MARS</span><small>at level 3</small></div>${REF_TIERS.map(t => { const got = REFS.tiers.find(x => x.n === t.n)?.claimed; return `<div class="tier ${got ? 'done' : ''}">${t.nft ? ic(CATALOG.find(c => c.id === t.nft)?.art || 'i_gift', 'ic') : ''}<b>${t.n} friends</b><span>${t.label}</span><small>${got ? 'Granted' : `${Math.min(qual, t.n)}/${t.n}`}</small></div>`; }).join('')}</div>
+     <p class="muted tiny">${online ? `Friends joined: ${REFS.invites || S.invites} · reached level 3: ${REFS.rewarded} · counted for tiers: ${qual}. Tier rewards are granted by the server and arrive automatically.` : 'Referral rewards are tracked on the colony server; reconnect to see your progress.'} Copying or sharing your link completes today's "Invite a friend" mission.</p>`;
   },
   events() { return seasonHtml() + nftEventBanner() + `<div class="comp"><h3>${ic('cheese', 'ic sm')} Community competition: Cheese Championship</h3><p>Produce the most goods this week. Top 100 colonies win the <b>Golden Rocket Trophy</b> collectible.</p><div class="bar"><i style="width:${Math.min(100, S.stats.produced * 3)}%"></i></div><small class="muted">Your goods produced: ${S.stats.produced}</small></div>`; },
 };
@@ -819,12 +853,16 @@ document.addEventListener('click', async e => {
     case 'fly': { const c = REGIONS[Number(d.r)].center; closePanel(); const p = iso(c[0], c[1]); focusOn(p.x, p.y, 0.6, 1.1); break; }
     case 'lvl-next': closePanel(); break;
     case 'save-name': S.name = ((($('#pname') as HTMLInputElement).value || 'Commander').trim() || 'Commander').slice(0, 18); save(); toast('Profile saved'); renderPanel(); break;
-    case 'join-guild': S.guild = d.g!; toast('Welcome to the guild!'); save(); renderPanel(); break;
-    case 'create-guild': { const nm = (($('#gname') as HTMLInputElement).value || '').trim(); if (!nm) { toast('Enter a guild name', 'need'); break; } if (S.coins < 500) { toast('Need more: coins', 'need'); break; }
-      addCoins(-500, 'Created guild ' + nm); S.guild = 'own'; S.guildName = nm; save(); renderPanel(); break; }
-    case 'leave-guild': S.guild = null; save(); renderPanel(); break;
-    case 'donate': if (S.coins < 100) { toast('Need more: coins', 'need'); break; } addCoins(-100, 'Guild chest donation'); S.guildChest += 100; S.guildDonated += 100; addXp(2); save(); renderPanel(); break;
-    case 'chest': S.chestClaimed = true; addMars(25, 'Guild chest reward'); toast('Guild chest opened! +25 MARS', 'mars'); save(); renderPanel(); break;
+    case 'guild-refresh': GUILD.at = 0; refreshGuilds().then(() => renderPanel()); break;
+    case 'guild-emblem': guildEmblem = d.e || 'i_shield'; document.querySelectorAll('.emblems .emb').forEach(b => b.classList.toggle('on', (b as HTMLElement).dataset.e === guildEmblem)); break;
+    case 'join-guild': guildAct('POST', `/guilds/${d.g}/join`, undefined, () => { toast('Welcome to the guild!'); sfx('level'); }); break;
+    case 'create-guild': { const nm = (($('#gname') as HTMLInputElement).value || '').trim().replace(/\s+/g, ' '); const tg = (($('#gtag') as HTMLInputElement).value || '').trim().toUpperCase();
+      if (nm.length < 3) { toast('Guild name needs 3+ letters', 'need'); break; } const cost = GUILD.settings.createCost; if (S.coins < cost) { toast('Need more: coins', 'need'); break; }
+      guildAct('POST', '/guilds', { name: nm, tag: tg || undefined, emblem: guildEmblem }, () => { addCoins(-cost, 'Founded guild ' + nm); toast('Guild founded!'); sfx('level'); confettiBurst(60); }); break; }
+    case 'leave-guild': if (!confirm('Leave your guild?')) break; guildAct('POST', '/guilds/leave', undefined, () => toast('You left the guild')); break;
+    case 'donate': { const amt = GUILD.settings.donate; if (S.coins < amt) { toast('Need more: coins', 'need'); break; }
+      guildAct('POST', '/guilds/donate', { amount: amt }, () => { addCoins(-amt, 'Guild chest donation'); S.guildDonated += amt; addXp(2); toast(`Donated ${amt} coins`, 'coin'); }); break; }
+    case 'chest': guildAct('POST', '/guilds/chest', undefined, j => { S.chestClaimed = true; applyGrants(j.grants || []); confettiBurst(60); }); break;
     case 'copy-ref': { const v = ($('#reflink') as HTMLInputElement).value; navigator.clipboard?.writeText(v).catch(() => {}); toast('Referral link copied!'); bump('invite'); save(); break; }
     case 'share-ref': { const how = shareLink(($('#reflink') as HTMLInputElement).value, 'Build a crypto colony on Mars with me! Farm, mine MARS and collect NFTs in Mars Crypto Colony.'); if (how === 'copied') toast('Referral link copied!'); bump('invite'); save(); break; }
     case 'season-claim': { const k = Number(d.k); const [, c, m] = SEASON_TIERS[k]; (S.seasonClaimed ||= []).push(k); if (c) addCoins(c, 'Season reward'); if (m) addMars(m, 'Season reward'); toast('Season reward claimed!', 'mars'); save(); renderPanel(); break; }
@@ -928,6 +966,7 @@ function findSpot(n: number): [number, number] | null {
 
 // =============================== swipe-to-farm tool ===============================
 /** Floating tool bubble (sickle / seed bag) above a field. Dragging it paints over plots; the DOM element captures the pointer so the camera never pans. */
+const toolBounds = { top: 0, bottom: 0, at: 0 };
 const TOOL = { kind: null as null | 'sickle' | 'seed', anchor: null as Obj | null, crop: '', drag: false, idle: 0, raf: 0, sx: 0, sy: 0, moved: false, n: 0 };
 export const toolActive = () => TOOL.kind != null;
 export function showTool(kind: 'sickle' | 'seed', anchor: Obj) {
@@ -942,7 +981,11 @@ export function hideTool() { if (!TOOL.kind) return; TOOL.kind = null; TOOL.drag
 function positionTool() {
   const el = $('#tool'); if (!TOOL.kind || !TOOL.anchor) return;
   if (TOOL.drag) { el.style.transform = `translate(${TOOL.sx - 36}px, ${TOOL.sy - 96}px)`; return; }
-  const c = objCenter(TOOL.anchor); const p = w2s(c.x, c.y - 70); el.style.transform = `translate(${p.x - 36}px, ${p.y - 110}px)`;
+  const c = objCenter(TOOL.anchor); const p = w2s(c.x, c.y - 70);
+  // keep the bubble on screen and clear of the HUD bar / dock (phones: fields near the top edge)
+  if (!toolBounds.at || performance.now() - toolBounds.at > 1000) { toolBounds.top = ($('#hud .hud-bar')?.getBoundingClientRect().bottom || 50) + 8; toolBounds.bottom = ($('#nav')?.getBoundingClientRect().top || innerHeight) - 8; toolBounds.at = performance.now(); }
+  const x = Math.min(innerWidth - 112, Math.max(8, p.x - 36)), y = Math.min(toolBounds.bottom - 96, Math.max(toolBounds.top, p.y - 110));
+  el.style.transform = `translate(${x}px, ${y}px)`;
   if (performance.now() - TOOL.idle > 6000) hideTool();
 }
 function toolApply(x: number, y: number) {
