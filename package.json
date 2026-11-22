@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc --noEmit && vite build",
+    "build": "node scripts/restore-assets.mjs && tsc --noEmit && vite build",
     "build:test": "VITE_ALLOW_DEBUG=1 npm run build",
     "preview": "vite preview",
     "start": "node server.mjs",
