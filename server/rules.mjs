@@ -10,7 +10,19 @@ export const pkgFor = usdt => PACKAGES.find(p => p.usdt === Number(usdt)) || nul
 export const MISSION_METRICS = ['harvest', 'deliver', 'produce', 'market', 'invite', 'milk'];
 export const REFERRAL_LEVEL = 3;
 export const REFERRAL_REWARD = { referrer: { coins: 100, mars: 5 }, referee: { coins: 100, mars: 0 } };
-export const REFERRAL_TIERS = [{ n: 3, mars: 10 }, { n: 10, mars: 50 }]; // extra MARS bonuses when the referrer hits N rewarded friends
+/**
+ * Referral milestone rewards, granted SERVER-SIDE (idempotent per user+tier) when the referrer reaches N qualified friends.
+ * KEEP IN SYNC with REF_TIERS in src/data.ts (tests/server.mjs checks it). `nft` = catalog id from src/data.ts CATALOG.
+ */
+export const REFERRAL_TIERS = [
+  { n: 3, mars: 10, label: '10 MARS' },
+  { n: 5, nft: 'c_hero', label: 'Rare colonist NFT' },
+  { n: 10, mars: 50, nft: 's_racer', label: 'Epic Nebula Racer + 50 MARS' },
+];
+/** A friend only counts toward tiers once their account is this old (minutes) - blocks instant multi-account farms. */
+export const REFERRAL_MIN_AGE_MIN = () => Number(process.env.REFERRAL_MIN_AGE_MIN ?? 10);
+/** Guild settings. */
+export const GUILD = { createCost: 500, donate: 100, chestGoal: 5000, chestMars: 25, cap: 50, emblems: ['i_shield', 'i_pick', 'goat', 'i_rocket', 'i_star', 'i_trophy', 'wheat', 'i_globe'] };
 
 export const levelFromXp = xp => { let l = 1; while (l < MAX_LEVEL && xp >= LEVEL_XP[l]) l++; return l; };
 
@@ -56,7 +68,7 @@ export function validateSave(prev, next, { elapsedSec, extraCoins = 0, extraMars
     if (!base.shuttle && s.shuttle) { rc += 5000; rm += 500; }                                        // first interplanetary shuttle
     const newSeason = (Array.isArray(s.seasonClaimed) ? s.seasonClaimed.length : 0) - (Array.isArray(base.seasonClaimed) ? base.seasonClaimed.length : 0);
     if (newSeason > 0) { rc += newSeason * 600; rm += newSeason * 30; }                                 // season tier rewards
-    if (!base.chestClaimed && s.chestClaimed) rm += 25;                                                 // guild chest
+    // guild chest MARS is a server ledger grant now (POST /api/guilds/chest), not a client payout
     // NFTs sold on the marketplace: listings that existed in the previous accepted save (client caps price at 1.3x catalog)
     const nextUids = new Set((Array.isArray(s.inv) ? s.inv : []).map(i => i && i.uid));
     for (const it of Array.isArray(base.inv) ? base.inv : []) if (it && it.listed && !nextUids.has(it.uid)) { const p = num(it.listed.price); rc += Math.min(p, LIMITS.nftCoins); rm += Math.min(p, LIMITS.nftMars); }

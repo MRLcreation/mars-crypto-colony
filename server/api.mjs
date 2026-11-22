@@ -4,7 +4,7 @@ import express from 'express';
 import crypto from 'node:crypto';
 import { q, tx, pool } from './db.mjs';
 import { signToken, readToken, validateInitData, walletMessage, recoverWallet, newReferralCode } from './auth.mjs';
-import { validateSave, colonyValueFor, pkgFor, LIMITS, REFERRAL_LEVEL, REFERRAL_REWARD, REFERRAL_TIERS, PACKAGES, MISSION_METRICS } from './rules.mjs';
+import { validateSave, colonyValueFor, pkgFor, LIMITS, REFERRAL_LEVEL, REFERRAL_REWARD, REFERRAL_TIERS, REFERRAL_MIN_AGE_MIN, GUILD, PACKAGES, MISSION_METRICS } from './rules.mjs';
 import { verifyEvm, verifyTon, EVM_NETS, evmTreasury, tonTreasury } from './chain.mjs';
 import { rateLimit, hit } from './ratelimit.mjs';
 
@@ -128,8 +128,38 @@ api.post('/ton-address', auth, async (req, res) => {
 });
 
 // ---------- cloud save ----------
-const pendingGrants = async (db, uid) => (await db.query('SELECT id, currency, amount, reason FROM ledger WHERE user_id = $1 AND delivered_at IS NULL ORDER BY id', [uid])).rows;
+const pendingGrants = async (db, uid) => (await db.query('SELECT id, currency, amount, reason, item FROM ledger WHERE user_id = $1 AND delivered_at IS NULL ORDER BY id', [uid])).rows;
 async function invitesOf(db, uid) { return (await db.query('SELECT count(*)::int AS n FROM referrals WHERE referrer_id = $1', [uid])).rows[0].n; }
+
+/**
+ * Referral milestone rewards (MARS + NFTs), granted server-side. Idempotent: the (user, tier) primary key means a tier can
+ * only ever be inserted once, even with concurrent saves. Anti-cheat: a friend only counts once they were rewarded
+ * (reached level 3 under the save rate limits), are not banned, have no anti-cheat flags and their account is at least
+ * REFERRAL_MIN_AGE_MIN minutes old. Banned referrers get nothing.
+ */
+export async function qualifiedReferrals(db, uid) {
+  return (await db.query(`SELECT count(*)::int AS n FROM referrals r JOIN users u ON u.id = r.referee_id
+    WHERE r.referrer_id = $1 AND r.rewarded_at IS NOT NULL AND NOT u.banned AND COALESCE((u.flags->>'anticheat')::int, 0) = 0
+      AND u.created_at <= now() - make_interval(mins => $2)`, [uid, REFERRAL_MIN_AGE_MIN()])).rows[0].n;
+}
+export async function grantReferralTiers(db, uid) {
+  const ref = (await db.query('SELECT banned FROM users WHERE id = $1', [uid])).rows[0]; if (!ref || ref.banned) return [];
+  const n = await qualifiedReferrals(db, uid); const out = [];
+  for (const tier of REFERRAL_TIERS) {
+    if (n < tier.n) continue;
+    const ins = (await db.query(`INSERT INTO referral_tier_rewards (user_id, tier, friends, reward) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING tier`,
+      [uid, tier.n, n, { mars: tier.mars || 0, nft: tier.nft || null, label: tier.label }])).rows[0];
+    if (!ins) continue;
+    const ids = []; const why = `Referral milestone: ${tier.n} friends`;
+    if (tier.mars) ids.push((await db.query(`INSERT INTO ledger (user_id, currency, amount, reason, source, actor) VALUES ($1,'mars',$2,$3,'referral','system') RETURNING id`, [uid, tier.mars, why])).rows[0].id);
+    if (tier.nft) ids.push((await db.query(`INSERT INTO ledger (user_id, currency, amount, reason, source, actor, item) VALUES ($1,'nft',1,$2,'referral','system',$3) RETURNING id`, [uid, why, tier.nft])).rows[0].id);
+    await db.query('UPDATE referral_tier_rewards SET ledger_ids = $3 WHERE user_id = $1 AND tier = $2', [uid, tier.n, ids]);
+    await db.query('INSERT INTO audit_log (actor, action, target_user, details) VALUES ($1,$2,$3,$4)', ['system', 'referral.tier_reward', uid, { tier: tier.n, friends: n, mars: tier.mars || 0, nft: tier.nft || null, ledger: ids }]);
+    out.push(tier.n);
+  }
+  return out;
+}
+const catchUpTiers = uid => tx(db => grantReferralTiers(db, uid)).catch(e => console.error('tier grant', e.message));
 
 api.get('/save', auth, async (req, res) => {
   const s = (await q('SELECT state, version, force_replace, updated_at FROM saves WHERE user_id = $1', [req.user.id])).rows[0];
@@ -139,6 +169,7 @@ api.get('/save', auth, async (req, res) => {
 
 // lightweight poll: pending grants / forced replace / invites without sending the whole save
 api.get('/sync', auth, async (req, res) => {
+  await catchUpTiers(req.user.id); // friends that just became old enough to count
   const s = (await q('SELECT version, force_replace FROM saves WHERE user_id = $1', [req.user.id])).rows[0];
   res.json({ ok: true, version: s?.version || 0, force: !!s?.force_replace, grants: await pendingGrants(pool, req.user.id), invites: await invitesOf(pool, req.user.id) });
 });
@@ -181,8 +212,7 @@ api.post('/save', auth, async (req, res) => {
         await g(r.referrer_id, 'coins', REFERRAL_REWARD.referrer.coins, `Referral reward: ${clean(s.name, 18)} reached level ${REFERRAL_LEVEL}`);
         await g(r.referrer_id, 'mars', REFERRAL_REWARD.referrer.mars, 'Referral reward');
         await g(uid, 'coins', REFERRAL_REWARD.referee.coins, 'Welcome bonus: you were invited by a friend');
-        const n = (await db.query('SELECT count(*)::int AS n FROM referrals WHERE referrer_id = $1 AND rewarded_at IS NOT NULL', [r.referrer_id])).rows[0].n;
-        for (const tier of REFERRAL_TIERS) if (n === tier.n) await g(r.referrer_id, 'mars', tier.mars, `Referral milestone: ${tier.n} friends`);
+        await grantReferralTiers(db, r.referrer_id);
       }
     }
     return { status: 200, body: { ok: true, version, corrected: v.violations.length ? s : undefined, violations: v.violations.length ? v.violations : undefined,
@@ -209,40 +239,111 @@ api.get('/leaderboard', async (req, res) => {
 });
 
 api.get('/referrals', auth, async (req, res) => {
+  await catchUpTiers(req.user.id);
+  const [tiers, qualified] = await Promise.all([q('SELECT tier, friends, reward, created_at FROM referral_tier_rewards WHERE user_id = $1 ORDER BY tier', [req.user.id]), qualifiedReferrals(pool, req.user.id)]);
   const { rows } = await q(`SELECT u.display_name AS name, u.level, r.created_at, r.rewarded_at FROM referrals r JOIN users u ON u.id = r.referee_id WHERE r.referrer_id = $1 ORDER BY r.created_at DESC LIMIT 100`, [req.user.id]);
-  res.json({ ok: true, code: req.user.referral_code, friends: rows, invites: rows.length, rewarded: rows.filter(r => r.rewarded_at).length });
+  res.json({ ok: true, code: req.user.referral_code, friends: rows, invites: rows.length, rewarded: rows.filter(r => r.rewarded_at).length, qualified,
+    tiers: REFERRAL_TIERS.map(t => ({ n: t.n, label: t.label, mars: t.mars || 0, nft: t.nft || null, claimed: tiers.rows.find(r => r.tier === t.n)?.created_at || null })) });
 });
 
-// ---------- guilds ----------
-api.get('/guilds', async (_req, res) => {
-  const { rows } = await q(`SELECT g.id, g.name, g.tag, g.emblem, g.description, g.chest, count(m.user_id)::int AS members, COALESCE(sum(u.colony_value),0)::bigint AS power
-    FROM guilds g LEFT JOIN guild_members m ON m.guild_id = g.id LEFT JOIN users u ON u.id = m.user_id GROUP BY g.id ORDER BY power DESC LIMIT 50`);
-  res.json({ ok: true, guilds: rows });
+// ---------- guilds (server-backed) ----------
+// Guild score/power = sum of members' colony value (non-banned). One guild per player. Chest = members' coin donations;
+// when it reaches the goal every member can claim the chest MARS once (ledger grant, one claim per account ever).
+const GUILD_LIST = `SELECT g.id, g.name, g.tag, g.emblem, g.description, g.chest, g.chest_goal, g.member_cap, g.created_at,
+    count(u.id)::int AS members, COALESCE(sum(u.colony_value), 0)::bigint AS power, COALESCE(max(u.level), 0)::int AS top_level
+  FROM guilds g LEFT JOIN guild_members m ON m.guild_id = g.id LEFT JOIN users u ON u.id = m.user_id AND NOT u.banned
+  GROUP BY g.id`;
+const rankedGuilds = (extra = '', params = [], limit = 50) => q(`SELECT * FROM (SELECT x.*, rank() OVER (ORDER BY x.power DESC, x.members DESC, x.id) ::int AS rank FROM (${GUILD_LIST}) x) r ${extra} ORDER BY rank, id LIMIT ${limit}`, params);
+const guildName = s => clean(s, 20).replace(/\s+/g, ' ');
+async function myGuildId(uid) { return (await q('SELECT guild_id FROM guild_members WHERE user_id = $1', [uid])).rows[0]?.guild_id || null; }
+
+api.get('/guilds', async (req, res) => {
+  const search = clean(req.query.q, 20);
+  const { rows } = search ? await rankedGuilds('WHERE r.name ILIKE $1 OR r.tag ILIKE $1', ['%' + search.replace(/[%_\\]/g, '') + '%']) : await rankedGuilds();
+  const total = (await q('SELECT count(*)::int AS n FROM guilds')).rows[0].n;
+  const uid = readToken(req); const mine = uid ? await myGuildId(uid) : null;
+  res.set('cache-control', 'no-cache').json({ ok: true, total, mine, guilds: rows, settings: { createCost: GUILD.createCost, donate: GUILD.donate, cap: GUILD.cap, emblems: GUILD.emblems, chestMars: GUILD.chestMars } });
+});
+api.get('/guilds/leaderboard', async (req, res) => {
+  const limit = Math.min(100, Math.max(5, Number(req.query.limit) || 50));
+  const { rows } = await rankedGuilds('', [], limit); const uid = readToken(req); const mine = uid ? await myGuildId(uid) : null;
+  const me = mine ? (await rankedGuilds('WHERE r.id = $1', [mine], 1)).rows[0] || null : null;
+  res.set('cache-control', 'no-cache').json({ ok: true, rows: rows.map(r => ({ ...r, me: r.id === mine })), me });
 });
 api.get('/guilds/mine', auth, async (req, res) => {
-  const g = (await q('SELECT g.*, m.role FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.user_id = $1', [req.user.id])).rows[0];
-  if (!g) return res.json({ ok: true, guild: null });
-  const members = (await q('SELECT u.display_name AS name, u.level, u.colony_value AS value, m.role FROM guild_members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = $1 ORDER BY u.colony_value DESC LIMIT 100', [g.id])).rows;
-  res.json({ ok: true, guild: g, members });
+  const gid = await myGuildId(req.user.id); if (!gid) return res.json({ ok: true, guild: null });
+  const g = (await rankedGuilds('WHERE r.id = $1', [gid], 1)).rows[0];
+  const role = (await q('SELECT role, donated FROM guild_members WHERE user_id = $1', [req.user.id])).rows[0];
+  const members = (await q(`SELECT u.id, u.display_name AS name, u.level, u.colony_value AS value, m.role, m.donated FROM guild_members m JOIN users u ON u.id = m.user_id
+    WHERE m.guild_id = $1 AND NOT u.banned ORDER BY u.colony_value DESC, u.id LIMIT 100`, [gid])).rows;
+  const claimed = !!(await q('SELECT 1 FROM guild_chest_claims WHERE user_id = $1', [req.user.id])).rows[0];
+  res.json({ ok: true, guild: { ...g, role: role?.role, donated: role?.donated || 0 }, members: members.map(m => ({ ...m, me: m.id === req.user.id })), chestClaimed: claimed, chestMars: GUILD.chestMars });
 });
 api.post('/guilds', auth, rateLimit('guild-create', 5, 3_600_000, req => req.user.id), async (req, res) => {
-  const name = clean(req.body?.name, 20); const tag = clean(req.body?.tag || name.slice(0, 4), 5).toUpperCase();
-  if (name.length < 3) return res.status(400).json({ ok: false, error: 'name too short' });
+  const name = guildName(req.body?.name); const tag = clean(req.body?.tag || name.replace(/[^A-Za-z0-9]/g, '').slice(0, 4), 5).toUpperCase();
+  const emblem = GUILD.emblems.includes(req.body?.emblem) ? req.body.emblem : 'i_shield';
+  if (name.length < 3 || !/^[A-Za-z0-9][A-Za-z0-9 '\-]*$/.test(name)) return res.status(400).json({ ok: false, error: 'Name must be 3-20 letters, numbers or spaces' });
+  if (!/^[A-Z0-9]{2,5}$/.test(tag)) return res.status(400).json({ ok: false, error: 'Tag must be 2-5 letters or numbers' });
+  if (req.user.level < 2) return res.status(403).json({ ok: false, error: 'Reach level 2 to found a guild' });
   try {
     const g = await tx(async db => {
-      await db.query('DELETE FROM guild_members WHERE user_id = $1', [req.user.id]);
-      const g = (await db.query('INSERT INTO guilds (name, tag, owner_id, description) VALUES ($1,$2,$3,$4) RETURNING *', [name, tag, req.user.id, clean(req.body?.description, 120)])).rows[0];
+      if ((await db.query('SELECT 1 FROM guild_members WHERE user_id = $1 FOR UPDATE', [req.user.id])).rows[0]) { const e = new Error('in guild'); e.code = 'INGUILD'; throw e; }
+      const g = (await db.query('INSERT INTO guilds (name, tag, emblem, owner_id, description, member_cap, chest_goal) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
+        [name, tag, emblem, req.user.id, clean(req.body?.description, 120), GUILD.cap, GUILD.chestGoal])).rows[0];
       await db.query(`INSERT INTO guild_members (user_id, guild_id, role) VALUES ($1,$2,'owner')`, [req.user.id, g.id]); return g;
     });
-    res.json({ ok: true, guild: g });
-  } catch (e) { if (e.code === '23505') return res.status(409).json({ ok: false, error: 'name taken' }); throw e; }
+    res.json({ ok: true, guild: g, cost: GUILD.createCost });
+  } catch (e) {
+    if (e.code === 'INGUILD') return res.status(409).json({ ok: false, error: 'Leave your current guild first' });
+    if (e.code === '23505') return res.status(409).json({ ok: false, error: 'That guild name is taken' }); throw e;
+  }
 });
-api.post('/guilds/:id/join', auth, async (req, res) => {
-  const g = (await q('SELECT id FROM guilds WHERE id = $1', [Number(req.params.id) || 0])).rows[0]; if (!g) return res.status(404).json({ ok: false, error: 'no such guild' });
-  await q(`INSERT INTO guild_members (user_id, guild_id) VALUES ($1,$2) ON CONFLICT (user_id) DO UPDATE SET guild_id = EXCLUDED.guild_id, role = 'member', joined_at = now(), donated = 0`, [req.user.id, g.id]);
+api.post('/guilds/:id/join', auth, rateLimit('guild-join', 20, 3_600_000, req => req.user.id), async (req, res) => {
+  const id = Number(req.params.id) || 0;
+  const r = await tx(async db => {
+    const g = (await db.query('SELECT id, member_cap FROM guilds WHERE id = $1 FOR UPDATE', [id])).rows[0]; if (!g) return [404, 'No such guild'];
+    const cur = (await db.query('SELECT guild_id FROM guild_members WHERE user_id = $1', [req.user.id])).rows[0];
+    if (cur) return cur.guild_id === id ? [200] : [409, 'Leave your current guild first'];
+    const n = (await db.query('SELECT count(*)::int AS n FROM guild_members WHERE guild_id = $1', [id])).rows[0].n; if (n >= g.member_cap) return [409, 'This guild is full'];
+    await db.query(`INSERT INTO guild_members (user_id, guild_id) VALUES ($1,$2)`, [req.user.id, id]); return [200];
+  });
+  if (r[0] !== 200) return res.status(r[0]).json({ ok: false, error: r[1] });
   res.json({ ok: true });
 });
-api.post('/guilds/leave', auth, async (req, res) => { await q('DELETE FROM guild_members WHERE user_id = $1', [req.user.id]); res.json({ ok: true }); });
+/** Removes a member; an owner who leaves hands the guild to the strongest remaining member, an empty guild is disbanded. */
+export async function removeFromGuild(db, uid) {
+  const m = (await db.query('DELETE FROM guild_members WHERE user_id = $1 RETURNING guild_id, role', [uid])).rows[0]; if (!m) return null;
+  const left = (await db.query('SELECT m.user_id FROM guild_members m JOIN users u ON u.id = m.user_id WHERE m.guild_id = $1 ORDER BY u.banned, u.colony_value DESC, m.joined_at LIMIT 1', [m.guild_id])).rows[0];
+  if (!left) { await db.query('DELETE FROM guilds WHERE id = $1', [m.guild_id]); return { guildId: m.guild_id, disbanded: true }; }
+  if (m.role === 'owner') { await db.query(`UPDATE guild_members SET role='owner' WHERE user_id = $1`, [left.user_id]); await db.query('UPDATE guilds SET owner_id = $2 WHERE id = $1', [m.guild_id, left.user_id]); }
+  return { guildId: m.guild_id, newOwner: m.role === 'owner' ? left.user_id : null };
+}
+api.post('/guilds/leave', auth, async (req, res) => { const r = await tx(db => removeFromGuild(db, req.user.id)); res.json({ ok: true, ...(r || {}) }); });
+api.post('/guilds/donate', auth, rateLimit('guild-donate', 60, 3_600_000, req => req.user.id), async (req, res) => {
+  if (Number(req.body?.amount) !== GUILD.donate) return res.status(400).json({ ok: false, error: 'bad amount' });
+  // anti-cheat: a donation must be covered by the coins in the last accepted cloud save
+  if (Number(req.user.coins) < GUILD.donate) return res.status(400).json({ ok: false, error: 'Not enough coins (sync your colony first)' });
+  const r = await tx(async db => {
+    const m = (await db.query('UPDATE guild_members SET donated = donated + $2 WHERE user_id = $1 RETURNING guild_id, donated', [req.user.id, GUILD.donate])).rows[0]; if (!m) return null;
+    await db.query('UPDATE users SET coins = GREATEST(0, coins - $2) WHERE id = $1', [req.user.id, GUILD.donate]);
+    const g = (await db.query('UPDATE guilds SET chest = LEAST(chest + $2, chest_goal * 4) WHERE id = $1 RETURNING chest, chest_goal', [m.guild_id, GUILD.donate])).rows[0];
+    return { ...g, donated: m.donated };
+  });
+  if (!r) return res.status(409).json({ ok: false, error: 'Join a guild first' });
+  res.json({ ok: true, ...r });
+});
+api.post('/guilds/chest', auth, async (req, res) => {
+  const r = await tx(async db => {
+    const g = (await db.query('SELECT g.id, g.chest, g.chest_goal FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.user_id = $1', [req.user.id])).rows[0];
+    if (!g) return [409, 'Join a guild first']; if (g.chest < g.chest_goal) return [409, 'The guild chest is not full yet'];
+    const ins = (await db.query('INSERT INTO guild_chest_claims (user_id, guild_id) VALUES ($1,$2) ON CONFLICT DO NOTHING RETURNING user_id', [req.user.id, g.id])).rows[0];
+    if (!ins) return [409, 'You already opened a guild chest'];
+    const l = (await db.query(`INSERT INTO ledger (user_id, currency, amount, reason, source, actor) VALUES ($1,'mars',$2,'Guild chest reward','system','system') RETURNING id`, [req.user.id, GUILD.chestMars])).rows[0];
+    await db.query('UPDATE guild_chest_claims SET ledger_id = $2 WHERE user_id = $1', [req.user.id, l.id]); return [200, l.id];
+  });
+  if (r[0] !== 200) return res.status(r[0]).json({ ok: false, error: r[1] });
+  res.json({ ok: true, grantId: r[1], grants: await pendingGrants(pool, req.user.id) });
+});
 
 // ---------- REAL USDT top-ups ----------
 async function creditTopup(db, topup, from, confirmations, actor = 'chain') {

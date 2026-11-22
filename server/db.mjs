@@ -170,6 +170,30 @@ const MIGRATIONS = [
      ('market','Visit the NFT Marketplace',1,50,2,'token',4),
      ('invite','Invite a friend (share referral link)',1,100,5,'colonist_sci',5),
      ('milk','Collect milk 2 times',2,90,2,'milk',6);`,
+  // 2: real guilds (caps, chest goal, case-insensitive names, chest claims) + NFT grants + referral tier rewards
+  `ALTER TABLE ledger DROP CONSTRAINT IF EXISTS ledger_currency_check;
+   ALTER TABLE ledger ADD CONSTRAINT ledger_currency_check CHECK (currency IN ('coins','mars','gems','nft'));
+   ALTER TABLE ledger ADD COLUMN item TEXT;
+   ALTER TABLE guilds ADD COLUMN member_cap INT NOT NULL DEFAULT 50;
+   ALTER TABLE guilds ADD COLUMN chest_goal INT NOT NULL DEFAULT 5000;
+   CREATE UNIQUE INDEX guilds_name_lower_idx ON guilds (lower(name));
+   CREATE INDEX guild_members_guild_idx ON guild_members (guild_id);
+   CREATE TABLE guild_chest_claims (
+     user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+     guild_id BIGINT REFERENCES guilds(id) ON DELETE SET NULL,
+     ledger_id BIGINT,
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+   );
+   CREATE TABLE referral_tier_rewards (
+     user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+     tier INT NOT NULL,
+     friends INT NOT NULL,
+     reward JSONB NOT NULL DEFAULT '{}'::jsonb,
+     ledger_ids BIGINT[] NOT NULL DEFAULT '{}',
+     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+     PRIMARY KEY (user_id, tier)
+   );
+   CREATE INDEX referral_tier_rewards_created_idx ON referral_tier_rewards (created_at DESC);`,
 ];
 
 export async function initDb(url = process.env.DATABASE_URL) {

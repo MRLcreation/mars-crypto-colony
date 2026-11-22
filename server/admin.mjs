@@ -8,7 +8,7 @@ import { sha256 } from './auth.mjs';
 import { hit } from './ratelimit.mjs';
 import { LEVEL_XP, MAX_LEVEL, MISSION_METRICS, pkgFor } from './rules.mjs';
 import { verifyEvm, verifyTon } from './chain.mjs';
-import { creditTopup } from './api.mjs';
+import { creditTopup, removeFromGuild, grantReferralTiers, qualifiedReferrals } from './api.mjs';
 
 const admin = express.Router();
 const COOKIE = 'mcc_admin';
@@ -69,9 +69,12 @@ admin.get('/stats', async (_req, res) => {
     q(`SELECT to_char(d, 'YYYY-MM-DD') AS day, (SELECT COALESCE(sum(amount_usdt),0) FROM topups WHERE status='verified' AND verified_at::date = d) AS usdt FROM generate_series(current_date - 13, current_date, '1 day') d`),
     q('SELECT platform, count(*)::int AS n FROM users GROUP BY platform'),
   ]);
+  const soc = (await q(`SELECT (SELECT count(*)::int FROM guilds) AS guilds, (SELECT count(*)::int FROM guild_members) AS guild_members,
+    (SELECT count(*)::int FROM referrals) AS referrals, (SELECT count(*)::int FROM referrals WHERE rewarded_at IS NOT NULL) AS rewarded,
+    (SELECT count(*)::int FROM referral_tier_rewards) AS tier_rewards, (SELECT count(*)::int FROM ledger WHERE currency = 'nft') AS nft_grants`)).rows[0];
   const levels = Array.from({ length: MAX_LEVEL }, (_, i) => ({ level: i + 1, n: lv.rows.find(r => r.level === i + 1)?.n || 0 }));
   res.json({ ok: true, totalUsers: tot.n, newToday: today.n, dau: dau.n, wau: wau.n, savedColonies: saves.n, revenueUsdt: rev.usdt, revenueCoins: rev.coins, verifiedTopups: rev.n,
-    pendingTopups: pend.pending, reviewTopups: pend.review, levels, signups: signups.rows, activity: actv.rows, revenue: revDays.rows, platforms: plat.rows });
+    pendingTopups: pend.pending, reviewTopups: pend.review, levels, signups: signups.rows, activity: actv.rows, revenue: revDays.rows, platforms: plat.rows, social: soc });
 });
 
 // ---------- users ----------
@@ -97,7 +100,7 @@ admin.get('/users', async (req, res) => {
 const uid = req => Number(req.params.id) || 0;
 admin.get('/users/:id', async (req, res) => {
   const id = uid(req); const u = (await q('SELECT * FROM users WHERE id = $1', [id])).rows[0]; if (!u) return res.status(404).json({ ok: false, error: 'not found' });
-  const [save, ledger, topups, refs, referrer, guild, auditRows, days] = await Promise.all([
+  const [save, ledger, topups, refs, referrer, guild, auditRows, days, tierRows] = await Promise.all([
     q('SELECT state, version, force_replace, updated_at, client_saved_at FROM saves WHERE user_id = $1', [id]),
     q('SELECT * FROM ledger WHERE user_id = $1 ORDER BY id DESC LIMIT 100', [id]),
     q('SELECT * FROM topups WHERE user_id = $1 ORDER BY id DESC LIMIT 100', [id]),
@@ -106,9 +109,11 @@ admin.get('/users/:id', async (req, res) => {
     q('SELECT g.id, g.name, g.tag, m.role FROM guild_members m JOIN guilds g ON g.id = m.guild_id WHERE m.user_id = $1', [id]),
     q('SELECT * FROM audit_log WHERE target_user = $1 ORDER BY id DESC LIMIT 50', [id]),
     q('SELECT count(*)::int AS n FROM daily_activity WHERE user_id = $1', [id]),
+    q('SELECT * FROM referral_tier_rewards WHERE user_id = $1 ORDER BY tier', [id]),
   ]);
+  const qualified = await qualifiedReferrals(pool, id);
   res.json({ ok: true, user: u, save: save.rows[0] || null, ledger: ledger.rows, topups: topups.rows, referrals: refs.rows, referrer: referrer.rows[0] || null,
-    guild: guild.rows[0] || null, audit: auditRows.rows, activeDays: days.rows[0].n });
+    guild: guild.rows[0] || null, audit: auditRows.rows, activeDays: days.rows[0].n, tierRewards: tierRows.rows, qualifiedReferrals: qualified });
 });
 admin.post('/users/:id/grant', async (req, res) => {
   const id = uid(req); const currency = req.body?.currency; const amount = Number(req.body?.amount); const reason = clean(req.body?.reason, 140);
@@ -244,8 +249,41 @@ admin.get('/leaderboard', async (_req, res) => {
   const { rows } = await q(`SELECT u.id, u.display_name, u.level, u.xp, u.colony_value, u.lb_hidden, u.banned, u.flags, u.last_seen FROM users u WHERE EXISTS (SELECT 1 FROM saves s WHERE s.user_id = u.id) ORDER BY u.colony_value DESC, u.xp DESC LIMIT 200`);
   res.json({ ok: true, rows });
 });
-admin.get('/guilds', async (_req, res) => res.json({ ok: true, rows: (await q(`SELECT g.*, count(m.user_id)::int AS members, o.display_name AS owner FROM guilds g LEFT JOIN guild_members m ON m.guild_id = g.id LEFT JOIN users o ON o.id = g.owner_id GROUP BY g.id, o.display_name ORDER BY members DESC, g.id`)).rows }));
+admin.get('/guilds', async (req, res) => {
+  const search = clean(req.query.q, 30);
+  const { rows } = await q(`SELECT x.*, rank() OVER (ORDER BY x.power DESC, x.members DESC, x.id)::int AS rank FROM (
+      SELECT g.*, o.display_name AS owner, count(m.user_id)::int AS members, COALESCE(sum(u.colony_value) FILTER (WHERE NOT u.banned), 0)::bigint AS power,
+        COALESCE(sum(m.donated), 0)::bigint AS donated, (SELECT count(*)::int FROM guild_chest_claims c WHERE c.guild_id = g.id) AS chest_claims
+      FROM guilds g LEFT JOIN guild_members m ON m.guild_id = g.id LEFT JOIN users u ON u.id = m.user_id LEFT JOIN users o ON o.id = g.owner_id
+      ${search ? 'WHERE g.name ILIKE $1 OR g.tag ILIKE $1' : ''} GROUP BY g.id, o.display_name) x ORDER BY rank, x.id LIMIT 500`, search ? ['%' + search + '%'] : []);
+  const tot = (await q('SELECT count(*)::int AS guilds, (SELECT count(*)::int FROM guild_members) AS members FROM guilds')).rows[0];
+  res.json({ ok: true, rows, totals: tot });
+});
+admin.get('/guilds/:id', async (req, res) => {
+  const g = (await q('SELECT g.*, o.display_name AS owner FROM guilds g LEFT JOIN users o ON o.id = g.owner_id WHERE g.id = $1', [uid(req)])).rows[0];
+  if (!g) return res.status(404).json({ ok: false, error: 'not found' });
+  const members = (await q(`SELECT u.id, u.display_name AS name, u.level, u.colony_value AS value, u.banned, m.role, m.donated, m.joined_at FROM guild_members m JOIN users u ON u.id = m.user_id
+    WHERE m.guild_id = $1 ORDER BY u.colony_value DESC, u.id`, [g.id])).rows;
+  res.json({ ok: true, guild: g, members });
+});
+admin.post('/guilds/:id/kick', async (req, res) => {
+  const gid = uid(req); const user = Number(req.body?.userId) || 0;
+  const m = (await q('SELECT 1 FROM guild_members WHERE user_id = $1 AND guild_id = $2', [user, gid])).rows[0]; if (!m) return res.status(404).json({ ok: false, error: 'not a member' });
+  const r = await tx(db => removeFromGuild(db, user)); await act(req, 'guild.kick', user, { guild: gid, ...r }); res.json({ ok: true, ...r });
+});
 admin.delete('/guilds/:id', async (req, res) => { const r = (await q('DELETE FROM guilds WHERE id=$1 RETURNING id, name, tag', [uid(req)])).rows[0]; await act(req, 'guild.delete', null, r || { id: uid(req) }); res.json({ ok: true }); });
+
+// ---------- referral tier rewards (MARS + NFTs, granted by the server) ----------
+admin.get('/referral-rewards', async (_req, res) => {
+  const { rows } = await q(`SELECT t.*, u.display_name AS name, u.banned FROM referral_tier_rewards t JOIN users u ON u.id = t.user_id ORDER BY t.created_at DESC LIMIT 300`);
+  const top = (await q(`SELECT r.referrer_id AS id, u.display_name AS name, count(*)::int AS invites, count(r.rewarded_at)::int AS rewarded FROM referrals r JOIN users u ON u.id = r.referrer_id
+    GROUP BY r.referrer_id, u.display_name ORDER BY rewarded DESC, invites DESC LIMIT 50`)).rows;
+  res.json({ ok: true, rows, top });
+});
+admin.post('/users/:id/referral-tiers', async (req, res) => {
+  const id = uid(req); const granted = await tx(db => grantReferralTiers(db, id));
+  await act(req, 'referral.recheck', id, { granted }); res.json({ ok: true, granted, qualified: await qualifiedReferrals(pool, id) });
+});
 admin.get('/audit', async (req, res) => {
   const page = Math.max(1, Number(req.query.page) || 1); const size = 50; const a = clean(req.query.action, 40);
   const p = a ? ['%' + a + '%'] : []; const where = a ? 'WHERE a.action ILIKE $1' : '';
