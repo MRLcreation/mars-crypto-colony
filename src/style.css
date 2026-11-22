@@ -233,7 +233,7 @@ body.cinematic #hud, body.cinematic #nav, body.cinematic #buildBtn, body.cinemat
 /* splash: cream title card over the live, blurred colony */
 #splash { position:fixed; inset:0; z-index:100; display:flex; align-items:center; justify-content:center; background:rgba(60,20,10,.35); backdrop-filter:blur(7px) saturate(1.1); -webkit-backdrop-filter:blur(7px) saturate(1.1);
   transition:background .7s cubic-bezier(.4,0,.2,1), backdrop-filter .7s cubic-bezier(.4,0,.2,1), -webkit-backdrop-filter .7s; overflow:hidden; }
-.splash-bg { position:absolute; inset:-40px; background:#7a2a18 url(/assets/keyart.webp) center/cover; filter:blur(14px) brightness(.85); transition:opacity .8s cubic-bezier(.4,0,.2,1); }
+.splash-bg { position:absolute; inset:-40px; background:#7a2a18 url(/assets/keyart_bg.webp) center/cover; filter:blur(14px) brightness(.85); transition:opacity .8s cubic-bezier(.4,0,.2,1); }
 #splash.ready .splash-bg { opacity:0; }
 #splash.gone { background:rgba(0,0,0,0); backdrop-filter:blur(0); -webkit-backdrop-filter:blur(0); pointer-events:none; }
 .title-card { position:relative; width:min(86vw,360px); padding:56px 22px 16px; border-radius:26px; text-align:center; background:linear-gradient(180deg,#fffaf0,#fbe9cc); border:4px solid #fff;
@@ -561,10 +561,11 @@ body:not(.playing) #nav { transform:translateY(40px); }
   pointer-events:none; will-change:transform,width,height; }
 #guide-spot.off { opacity:0; box-shadow:none; }
 #guide-hand { position:fixed; left:0; top:0; z-index:27; width:56px; height:66px; pointer-events:none; display:none;
-  filter:drop-shadow(0 4px 5px rgba(0,0,0,.45)); will-change:transform; transform-origin:0 0; }
-#guide-hand.show { display:block; animation:handTap .75s ease-in-out infinite; }
-#guide-hand img { width:100%; height:100%; object-fit:contain; transform:rotate(var(--rot, 0deg)); transform-origin:50% 30%; }
-@keyframes handTap { 0%,100% { margin-top:0; } 50% { margin-top:8px; } }
+  will-change:transform; transform-origin:0 0; } /* shadow lives on the img: a filter on the animated layer was re-run every frame */
+#guide-hand.show { display:block; }
+#guide-hand .hb { width:100%; height:100%; will-change:transform; animation:handTap .75s ease-in-out infinite; }
+#guide-hand img { width:100%; height:100%; object-fit:contain; transform:rotate(var(--rot, 0deg)); transform-origin:50% 30%; filter:drop-shadow(0 4px 5px rgba(0,0,0,.45)); }
+@keyframes handTap { 0%,100% { transform:translateY(0); } 50% { transform:translateY(8px); } } /* compositor-only on its own layer (was margin-top: a layout + filter every frame) */
 
 #tutorial { position:fixed; left:10px; right:10px; bottom:calc(var(--nav-h) + 14px + var(--safe-b)); z-index:28;
   display:none; align-items:flex-end; gap:6px; pointer-events:none; max-width:460px; }
@@ -641,3 +642,18 @@ body.guiding #toasts { top: 42%; }
   #buildBtn { width:52px; height:52px; right:12px; }
   #buildBtn .ic.hammer { width:24px; height:24px; }
 }
+
+/* ---------- perf: looping glows are compositor-only (opacity on a pseudo-element) ----------
+   Animating box-shadow / filter repaints the element every frame on top of the live canvas. */
+.btn-wallet { position:relative; animation:none; }
+.btn-wallet:not(.on)::after { content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none; box-shadow:0 0 24px rgba(34,211,238,.95); opacity:0; animation:glowOp 2.4s infinite; }
+#edge.show { animation:none; }
+#edge::after { content:''; position:absolute; inset:-3px; border-radius:50%; pointer-events:none; box-shadow:0 0 0 6px rgba(255,176,32,.55); opacity:0; }
+#edge.show::after { animation:glowOp 1.4s ease-in-out infinite; }
+#zmarks .zm.soon { animation:none; }
+#zmarks .zm.soon::after { content:''; position:absolute; inset:0; border-radius:inherit; pointer-events:none; box-shadow:0 0 0 3px rgba(255,200,90,.35), 0 0 16px rgba(255,190,70,.35); opacity:0; animation:glowOp 1.6s ease-in-out infinite; }
+#buildBtn.pulse { animation:none; }
+#buildBtn.pulse::after { content:''; position:absolute; inset:-4px; border-radius:50%; pointer-events:none; box-shadow:0 0 14px 4px rgba(255,214,90,.95); opacity:0; animation:glowOp 1.2s ease-in-out infinite; }
+@keyframes glowOp { 50% { opacity:1; } }
+/* goal chip and quest cards share the top-left corner: stack them instead of overlapping */
+body:has(#goal.show) #quests { margin-top: var(--goal-h, 64px); }

@@ -131,9 +131,27 @@ export function initWorld(canvas: HTMLCanvasElement) {
 export const zMin = () => W.vw / (TW * Math.max(10, Math.min(20, W.vw / 95)));
 const zMax = () => Math.max(1.7, zMin() * 2.6);
 const clampZ = (z: number) => Math.max(zMin(), Math.min(zMax(), z));
+// ---------- adaptive resolution ----------
+// devicePixelRatio is capped at 2; on a device that cannot hold the frame rate the canvas resolution steps down
+// (and back up when there is headroom). A step that failed twice is not retried, so it never oscillates.
+const QUALITY = [1, 0.82, 0.68, 0.56];
+export const quality = { level: 0, ft: 16.7, slow: 0, fast: 0, fails: [0, 0, 0, 0], lastUp: -1e9, warm: 0, changes: 0 };
+const baseDpr = () => Math.min(devicePixelRatio || 1, 2);
+const effDpr = (lv: number) => Math.max(baseDpr() >= 1.5 ? 1 : 0.75, baseDpr() * QUALITY[lv]);
+function adaptQuality(ms: number) {
+  if (document.hidden || ms > 250 || !document.body.classList.contains('playing')) { quality.slow = quality.fast = 0; return; }
+  if ((quality.warm += ms) < 2500) return; // skip boot / splash fade
+  const q = quality; q.ft = q.ft * 0.93 + ms * 0.07;
+  if (q.ft > 25) { q.slow += ms; q.fast = 0; } else if (q.ft < 18.5) { q.fast += ms; q.slow = 0; } else { q.slow = 0; q.fast = 0; }
+  const now_ = performance.now();
+  if (q.slow > 1500 && q.level < QUALITY.length - 1 && effDpr(q.level + 1) < effDpr(q.level) - 0.01) {
+    if (now_ - q.lastUp < 12000) q.fails[q.level]++; // the level we just stepped up to could not hold
+    q.level++; q.slow = 0; q.ft = 18; q.changes++; resize();
+  } else if (q.fast > 9000 && q.level > 0 && q.fails[q.level - 1] < 2) { q.level--; q.fast = 0; q.lastUp = now_; q.changes++; resize(); }
+}
 function resize() {
-  W.dpr = Math.min(devicePixelRatio || 1, 2); W.vw = innerWidth; W.vh = innerHeight;
-  W.canvas.width = W.vw * W.dpr; W.canvas.height = W.vh * W.dpr;
+  W.dpr = effDpr(quality.level); W.vw = innerWidth; W.vh = innerHeight;
+  W.canvas.width = Math.round(W.vw * W.dpr); W.canvas.height = Math.round(W.vh * W.dpr);
   W.canvas.style.width = W.vw + 'px'; W.canvas.style.height = W.vh + 'px';
   if (W.cam.z) W.cam.z = clampZ(W.cam.z);
 }
@@ -296,19 +314,15 @@ const view = { x0: 0, y0: 0, x1: 0, y1: 0 };
 function updateView() { const a = s2w(0, 0), b = s2w(W.vw, W.vh); const m = 260; view.x0 = a.x - m; view.y0 = a.y - m; view.x1 = b.x + m; view.y1 = b.y + m * 2.2; }
 const visible = (x: number, y: number) => x > view.x0 && x < view.x1 && y > view.y0 && y < view.y1;
 
-/** tile range covering the screen (plus margin for tall sprites below the bottom edge) */
-function visibleTiles() {
-  const pts = [s2w(-40, -40), s2w(W.vw + 40, -40), s2w(-40, W.vh + 260), s2w(W.vw + 40, W.vh + 260)].map(w => { const a = w.x / (TW / 2), b = w.y / (TH / 2); return [(a + b) / 2, (b - a) / 2]; });
-  const is = pts.map(p => p[0]), js = pts.map(p => p[1]);
-  return { i0: Math.max(G0, Math.floor(Math.min(...is)) - 1), i1: Math.min(G1, Math.ceil(Math.max(...is)) + 1), j0: Math.max(G0, Math.floor(Math.min(...js)) - 1), j1: Math.min(G1, Math.ceil(Math.max(...js)) + 1) };
-}
 /** fine sand/pebble texture, tiled in world space so the ground reads as one continuous surface */
-let grain: CanvasPattern | null = null;
+let grainCv: HTMLCanvasElement | null = null; const grainPats = new WeakMap<CanvasRenderingContext2D, CanvasPattern>();
 function grainPattern(ctx: CanvasRenderingContext2D) {
-  if (grain) return grain; const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d')!; const r = mulberry(99);
+  const have = grainPats.get(ctx); if (have) return have;
+  if (grainCv) { const p = ctx.createPattern(grainCv, 'repeat')!; grainPats.set(ctx, p); return p; }
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d')!; const r = mulberry(99);
   for (let k = 0; k < 900; k++) { const x = r() * 256, y = r() * 256, s = 0.6 + r() * 1.8; g.fillStyle = r() < 0.5 ? `rgba(255,220,190,${0.08 + r() * 0.12})` : `rgba(70,20,8,${0.08 + r() * 0.14})`; g.beginPath(); g.ellipse(x, y, s * 1.6, s, 0, 0, 7); g.fill(); }
   for (let k = 0; k < 40; k++) { const x = r() * 256, y = r() * 256, s = 2 + r() * 3; g.fillStyle = `rgba(90,30,12,${0.15 + r() * 0.15})`; g.beginPath(); g.ellipse(x, y, s * 1.5, s * 0.8, 0, 0, 7); g.fill(); g.fillStyle = 'rgba(255,210,170,.18)'; g.beginPath(); g.ellipse(x - s * 0.3, y - s * 0.3, s * 0.8, s * 0.4, 0, 0, 7); g.fill(); }
-  grain = ctx.createPattern(c, 'repeat'); return grain;
+  grainCv = c; const p = ctx.createPattern(c, 'repeat')!; grainPats.set(ctx, p); return p;
 }
 const mixc = (c: number[], h: number[], k: number, f: number) => `rgb(${Math.round((c[0] + (h[0] - c[0]) * k) * f)},${Math.round((c[1] + (h[1] - c[1]) * k) * f)},${Math.round((c[2] + (h[2] - c[2]) * k) * f)})`;
 /** per-tile ground colour strings, cached (only the locked-region tint depends on the level) */
@@ -320,55 +334,102 @@ function tileColor(i: number, j: number, canyon: boolean) {
   let f = 0.87 + tn * 0.17 + nz * 0.02; if (canyon) f *= 0.68; f *= 1 - 0.3 * lk;
   c = mixc(baseCol(i, j), HAZE, fog, f); tileCols[k] = c; return c;
 }
-function drawGround(ctx: CanvasRenderingContext2D) {
-  const V = visibleTiles(); const e = 1.2 / W.cam.z; // slight overdraw hides anti-aliasing seams (no grid lines)
-  for (let i = V.i0; i < V.i1; i++) for (let j = V.j0; j < V.j1; j++) {
-    const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue;
-    const canyon = isCanyon(i, j); ctx.fillStyle = tileColor(i, j, canyon);
+/** Static ground for a world-space rect: tiles, dunes, grain, craters, roads and the owned-land boundary.
+ *  Painted once into cached chunk canvases (see drawGround), never per frame. `e` = seam overdraw in world px. */
+function paintGroundStatic(g: CanvasRenderingContext2D, R: { x0: number; y0: number; x1: number; y1: number }, e: number) {
+  const inR = (x: number, y: number, mx: number, my: number) => x > R.x0 - mx && x < R.x1 + mx && y > R.y0 - my && y < R.y1 + my;
+  const tl = (x: number, y: number) => { const a = x / (TW / 2), b = y / (TH / 2); return [(a + b) / 2, (b - a) / 2]; };
+  const pts = [tl(R.x0, R.y0), tl(R.x1, R.y0), tl(R.x0, R.y1), tl(R.x1, R.y1)];
+  const i0 = Math.max(G0, Math.floor(Math.min(...pts.map(p => p[0]))) - 1), i1 = Math.min(G1, Math.ceil(Math.max(...pts.map(p => p[0]))) + 1);
+  const j0 = Math.max(G0, Math.floor(Math.min(...pts.map(p => p[1]))) - 1), j1 = Math.min(G1, Math.ceil(Math.max(...pts.map(p => p[1]))) + 1);
+  for (let i = i0; i < i1; i++) for (let j = j0; j < j1; j++) {
+    const c = iso(i + 0.5, j + 0.5); if (!inR(c.x, c.y, TW / 2 + 4, TH / 2 + 4)) continue;
+    const canyon = isCanyon(i, j); g.fillStyle = tileColor(i, j, canyon);
     const a = iso(i, j), b = iso(i + 1, j), cc = iso(i + 1, j + 1), d = iso(i, j + 1);
-    ctx.beginPath(); ctx.moveTo(a.x, a.y - e); ctx.lineTo(b.x + e, b.y); ctx.lineTo(cc.x, cc.y + e); ctx.lineTo(d.x - e, d.y); ctx.closePath(); ctx.fill();
-    if (canyon && !isCanyon(i + 1, j)) { const p = iso(i + 1, j), q = iso(i + 1, j + 1); ctx.fillStyle = 'rgba(70,20,10,.35)'; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.lineTo(q.x - 22, q.y - 14); ctx.lineTo(p.x - 22, p.y - 14); ctx.fill(); }
+    g.beginPath(); g.moveTo(a.x, a.y - e); g.lineTo(b.x + e, b.y); g.lineTo(cc.x, cc.y + e); g.lineTo(d.x - e, d.y); g.closePath(); g.fill();
+    if (canyon && !isCanyon(i + 1, j)) { const p = iso(i + 1, j), q = iso(i + 1, j + 1); g.fillStyle = 'rgba(70,20,10,.35)'; g.beginPath(); g.moveTo(p.x, p.y); g.lineTo(q.x, q.y); g.lineTo(q.x - 22, q.y - 14); g.lineTo(p.x - 22, p.y - 14); g.fill(); }
   }
-  // soft dune ridges on top (low frequency, not per tile)
-  ctx.strokeStyle = 'rgba(255,205,160,.13)'; ctx.lineWidth = 5;
-  for (let i = V.i0; i < V.i1; i += 2) for (let j = V.j0; j < V.j1; j += 2) {
-    if (toneAt(i, j) < 0.6 || regionOf(i, j) === 3 || isOwned(i, j) || roadAt(i, j)) continue; const c = iso(i + 1, j + 1); if (!visible(c.x, c.y)) continue;
-    const a = iso(i + 0.2, j + 1.6), b = iso(i + 1.8, j + 0.4); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.quadraticCurveTo(c.x, c.y - 18, b.x, b.y); ctx.stroke();
+  // soft dune ridges (low frequency, aligned to an even tile lattice so chunks agree)
+  g.strokeStyle = 'rgba(255,205,160,.13)'; g.lineWidth = 5;
+  for (let i = i0 - ((i0 % 2) + 2) % 2; i < i1; i += 2) for (let j = j0 - ((j0 % 2) + 2) % 2; j < j1; j += 2) {
+    if (toneAt(i, j) < 0.6 || regionOf(i, j) === 3 || isOwned(i, j) || roadAt(i, j)) continue; const c = iso(i + 1, j + 1); if (!inR(c.x, c.y, TW, TH)) continue;
+    const a = iso(i + 0.2, j + 1.6), b = iso(i + 1.8, j + 0.4); g.beginPath(); g.moveTo(a.x, a.y); g.quadraticCurveTo(c.x, c.y - 18, b.x, b.y); g.stroke();
   }
-  // continuous grain texture over everything
-  ctx.save(); ctx.globalAlpha = 0.9; ctx.fillStyle = grainPattern(ctx)!; ctx.fillRect(view.x0, view.y0, view.x1 - view.x0, view.y1 - view.y0); ctx.restore();
+  // continuous grain texture (pattern anchored at the world origin, so it is seamless across chunks)
+  g.save(); g.globalAlpha = 0.9; g.fillStyle = grainPattern(g)!; g.fillRect(R.x0, R.y0, R.x1 - R.x0, R.y1 - R.y0); g.restore();
   for (const c of craters) {
     const fi = Math.floor(c.i), fj = Math.floor(c.j); if (isOwned(fi, fj) || roadAt(fi, fj) || regionOf(fi, fj) === 3) continue;
-    const p = iso(c.i, c.j); if (p.x + c.r * 1.7 < view.x0 || p.x - c.r * 1.7 > view.x1 || p.y + c.r < view.y0 || p.y - c.r > view.y1) continue;
-    // gradient built once per crater in its local space (was rebuilt every frame)
-    const cc = c as typeof c & { g?: CanvasGradient }; if (!cc.g) { const g = ctx.createRadialGradient(0, -c.r * 0.2, c.r * 0.2, 0, 0, c.r * 1.6); g.addColorStop(0, 'rgba(80,22,8,.22)'); g.addColorStop(0.75, 'rgba(80,22,8,.1)'); g.addColorStop(1, 'rgba(80,22,8,0)'); cc.g = g; }
-    ctx.save(); ctx.translate(p.x, p.y); ctx.scale(1, 0.5); ctx.fillStyle = cc.g; ctx.beginPath(); ctx.arc(0, 0, c.r * 1.6, 0, 7); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,190,150,.22)'; ctx.lineWidth = 6; ctx.beginPath(); ctx.arc(0, 4, c.r * 1.3, 0.25, 2.9); ctx.stroke();
-    ctx.strokeStyle = 'rgba(60,15,5,.18)'; ctx.beginPath(); ctx.arc(0, -4, c.r * 1.3, 3.4, 6.0); ctx.stroke(); ctx.restore();
+    const p = iso(c.i, c.j); if (p.x + c.r * 1.7 < R.x0 || p.x - c.r * 1.7 > R.x1 || p.y + c.r < R.y0 || p.y - c.r > R.y1) continue;
+    const gr = g.createRadialGradient(0, -c.r * 0.2, c.r * 0.2, 0, 0, c.r * 1.6); gr.addColorStop(0, 'rgba(80,22,8,.22)'); gr.addColorStop(0.75, 'rgba(80,22,8,.1)'); gr.addColorStop(1, 'rgba(80,22,8,0)');
+    g.save(); g.translate(p.x, p.y); g.scale(1, 0.5); g.fillStyle = gr; g.beginPath(); g.arc(0, 0, c.r * 1.6, 0, 7); g.fill();
+    g.strokeStyle = 'rgba(255,190,150,.22)'; g.lineWidth = 6; g.beginPath(); g.arc(0, 4, c.r * 1.3, 0.25, 2.9); g.stroke();
+    g.strokeStyle = 'rgba(60,15,5,.18)'; g.beginPath(); g.arc(0, -4, c.r * 1.3, 3.4, 6.0); g.stroke(); g.restore();
   }
   // roads (they keep running out into the wilderness, fading with distance)
-  for (let i = V.i0; i < V.i1; i++) for (let j = V.j0; j < V.j1; j++) {
-    if (!roadAt(i, j)) continue; const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue;
-    const unl = lockAt(i, j) < 0.5; ctx.globalAlpha = Math.max(0, 1 - outDist(i, j) / 14); if (ctx.globalAlpha <= 0) continue;
-    diamond(ctx, i, j); ctx.fillStyle = unl ? '#9aa3ad' : '#7a7480'; ctx.fill();
-    diamond(ctx, i + 0.08, j + 0.08, 0.84, 0.84); ctx.fillStyle = unl ? '#b9c1ca' : '#8b8590'; ctx.fill();
+  for (let i = i0; i < i1; i++) for (let j = j0; j < j1; j++) {
+    if (!roadAt(i, j)) continue; const c = iso(i + 0.5, j + 0.5); if (!inR(c.x, c.y, TW / 2 + 4, TH / 2 + 4)) continue;
+    const unl = lockAt(i, j) < 0.5; g.globalAlpha = Math.max(0, 1 - outDist(i, j) / 14); if (g.globalAlpha <= 0) continue;
+    diamond(g, i, j); g.fillStyle = unl ? '#9aa3ad' : '#7a7480'; g.fill();
+    diamond(g, i + 0.08, j + 0.08, 0.84, 0.84); g.fillStyle = unl ? '#b9c1ca' : '#8b8590'; g.fill();
     const vert = i === 9; const a = vert ? iso(i + 0.5, j + 0.3) : iso(i + 0.3, j + 0.5), b = vert ? iso(i + 0.5, j + 0.7) : iso(i + 0.7, j + 0.5);
-    ctx.strokeStyle = unl ? '#ffd54a' : '#9a8f70'; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    g.strokeStyle = unl ? '#ffd54a' : '#9a8f70'; g.lineWidth = 3; g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
   }
-  ctx.globalAlpha = 1;
-  // grid only while placing a building
-  if (W.place) { ctx.strokeStyle = 'rgba(255,240,220,.28)'; ctx.lineWidth = 1.5; for (const k of S.owned) { const [i, j] = k.split(',').map(Number); const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue; diamond(ctx, i, j); ctx.stroke(); } }
+  g.globalAlpha = 1;
   // owned land boundary (soft dashed line)
-  ctx.save(); ctx.strokeStyle = 'rgba(255,240,200,.42)'; ctx.lineWidth = 2; ctx.setLineDash([10, 8]);
-  for (const k of S.owned) { const [i, j] = k.split(',').map(Number);
+  g.save(); g.strokeStyle = 'rgba(255,240,200,.42)'; g.lineWidth = 2; g.setLineDash([10, 8]);
+  for (const k of S.owned) { const [i, j] = k.split(',').map(Number); const c = iso(i + 0.5, j + 0.5); if (!inR(c.x, c.y, TW, TH)) continue;
     for (const [di, dj, ed] of [[0, -1, 0], [1, 0, 1], [0, 1, 2], [-1, 0, 3]] as const) {
       if (isOwned(i + di, j + dj)) continue;
       const pts = [iso(i, j), iso(i + 1, j), iso(i + 1, j + 1), iso(i, j + 1)]; const a = pts[ed], b = pts[(ed + 1) % 4];
-      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      g.beginPath(); g.moveTo(a.x, a.y); g.lineTo(b.x, b.y); g.stroke();
     } }
-  ctx.restore();
+  g.restore();
+}
+
+// ---------- ground chunk cache ----------
+// The ground used to be re-painted every frame (hundreds of tile paths + a full-screen grain pattern + crater gradients),
+// which was ~70% of the frame on a throttled phone. It is now baked into CH x CH world-px chunk canvases at a few
+// resolution buckets and blitted. Chunks are rebuilt only when the level (lock tint) or the owned land changes,
+// a time-budgeted few per frame (stale chunks keep drawing meanwhile, so level-ups and zooms do not hitch).
+const CH = 384; const SCALES = [0.25, 0.35, 0.5, 0.71, 1, 1.41, 2, 2.5];
+interface Chunk { c: HTMLCanvasElement; g: CanvasRenderingContext2D; sc: number; pad: number; key: string; used: number }
+const chunks = new Map<string, Chunk>(); let chunkPx = 0; const CHUNK_PX_MAX = 14e6;
+const groundStateKey = () => S.level + ':' + S.owned.length + ':' + (S.owned[S.owned.length - 1] || '');
+const pickScale = () => { const want = W.cam.z * W.dpr; for (const s of SCALES) if (s >= want * 0.9) return s; return SCALES[SCALES.length - 1]; };
+function buildChunk(cx: number, cy: number, sc: number, key: string, reuse?: Chunk) {
+  const pad = Math.ceil(2 / sc); const size = Math.ceil((CH + pad * 2) * sc);
+  let ch = reuse;
+  if (!ch) { const c = document.createElement('canvas'); c.width = c.height = size; ch = { c, g: c.getContext('2d')!, sc, pad, key, used: 0 }; chunks.set(cx + ',' + cy + ',' + sc, ch); chunkPx += size * size; }
+  const g = ch.g; const x0 = cx * CH - pad, y0 = cy * CH - pad;
+  g.setTransform(sc, 0, 0, sc, -x0 * sc, -y0 * sc); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  g.fillStyle = '#b45a38'; g.fillRect(x0, y0, CH + pad * 2, CH + pad * 2);
+  paintGroundStatic(g, { x0, y0, x1: x0 + CH + pad * 2, y1: y0 + CH + pad * 2 }, 1.2 / sc);
+  ch.key = key; return ch;
+}
+function drawGround(ctx: CanvasRenderingContext2D) {
+  const key = groundStateKey(); const sc = pickScale(); const a = s2w(0, 0), b = s2w(W.vw, W.vh);
+  const cx0 = Math.floor(a.x / CH), cx1 = Math.floor(b.x / CH), cy0 = Math.floor(a.y / CH), cy1 = Math.floor(b.y / CH);
+  const t0 = performance.now(); let built = 0;
+  for (let cy = cy0; cy <= cy1; cy++) for (let cx = cx0; cx <= cx1; cx++) {
+    let ch = chunks.get(cx + ',' + cy + ',' + sc);
+    if (!ch || ch.key !== key) {
+      // time budget: always build at least one; otherwise draw the best other chunk we already have
+      const canBuild = built === 0 || performance.now() - t0 < 5;
+      let alt: Chunk | undefined; if (!canBuild || !ch) { for (const s of SCALES) { const o = chunks.get(cx + ',' + cy + ',' + s); if (o && (!alt || (o.key === key && alt.key !== key) || (o.key === alt.key && Math.abs(Math.log(o.sc / sc)) < Math.abs(Math.log(alt.sc / sc))))) alt = o; } }
+      if (canBuild || !alt) { ch = buildChunk(cx, cy, sc, key, ch); built++; } else ch = alt;
+    }
+    ch.used = frameNo; const x0 = cx * CH - ch.pad, s = CH + ch.pad * 2; ctx.drawImage(ch.c, x0, cy * CH - ch.pad, s, s);
+  }
+  if (chunkPx > CHUNK_PX_MAX) { // evict least-recently-used chunks not drawn this frame
+    const old = [...chunks.entries()].filter(([, c]) => c.used !== frameNo).sort((x, y) => x[1].used - y[1].used);
+    for (const [k, c] of old) { if (chunkPx <= CHUNK_PX_MAX * 0.8) break; chunks.delete(k); chunkPx -= c.c.width * c.c.height; c.c.width = c.c.height = 0; }
+  }
+  // dynamic overlays: build grid while placing, pulsing land-deed outlines
+  if (W.place) { ctx.strokeStyle = 'rgba(255,240,220,.28)'; ctx.lineWidth = 1.5; for (const k of S.owned) { const [i, j] = k.split(',').map(Number); const c = iso(i + 0.5, j + 0.5); if (!visible(c.x, c.y)) continue; diamond(ctx, i, j); ctx.stroke(); } }
   for (const d of S.deeds) { diamond(ctx, d.x, d.y, 2, 2); ctx.strokeStyle = `rgba(34,211,238,${0.55 + 0.3 * Math.sin(W.t * 3)})`; ctx.lineWidth = 4; ctx.stroke(); ctx.fillStyle = 'rgba(34,211,238,.10)'; ctx.fill(); }
 }
+/** test/debug: number of cached ground chunks and their pixel total */
+export const groundCacheStats = () => ({ chunks: chunks.size, px: chunkPx });
 function drawDeco(d: Deco) {
   const p = iso(d.i + 0.5, d.j + 0.5); const sp = d.sp; const fog = fogAt(d.i, d.j); if (fog > 0.02) W.ctx.globalAlpha = 1 - fog * 0.9;
   drawDecoInner(d, p, sp); W.ctx.globalAlpha = 1;
@@ -608,7 +669,7 @@ const easeInOut = (x: number) => x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x +
 
 let last = performance.now();
 export function frame() {
-  frameNo++; const tnow = performance.now(); const dt = Math.min(0.05, (tnow - last) / 1000); last = tnow; W.t += dt;
+  frameNo++; const tnow = performance.now(); const rawMs = tnow - last; const dt = Math.min(0.05, rawMs / 1000); last = tnow; W.t += dt; adaptQuality(rawMs);
   const ctx = W.ctx;
   if (W.camTween) { const T = W.camTween; T.t += dt; const k = easeInOut(Math.min(1, T.t / T.d)); W.cam.x = T.fx + (T.tx - T.fx) * k; W.cam.y = T.fy + (T.ty - T.fy) * k; W.cam.z = T.fz + (T.tz - T.fz) * k; if (T.t >= T.d) W.camTween = null; }
   stepAgents(dt);
@@ -688,7 +749,8 @@ function buildFogMask() {
 function fogTexture(ctx: CanvasRenderingContext2D) {
   if (fogTex) return fogTex; const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d')!; const r = mulberry(7);
   g.fillStyle = '#c98e70'; g.fillRect(0, 0, 256, 256);
-  for (let k = 0; k < 60; k++) { const x = r() * 256, y = r() * 256, rad = 20 + r() * 60; for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) { const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad); const lite = r() < 0.5; gr.addColorStop(0, lite ? 'rgba(244,206,178,.55)' : 'rgba(150,80,60,.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2); } }
+  // tileable: each blob is drawn with its 8 wrap-around copies in the SAME tone (the tone used to be re-rolled per copy, which left hard square seams in the fog)
+  for (let k = 0; k < 60; k++) { const x = r() * 256, y = r() * 256, rad = 20 + r() * 60; const lite = r() < 0.5; for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) { const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, rad); gr.addColorStop(0, lite ? 'rgba(244,206,178,.55)' : 'rgba(150,80,60,.35)'); gr.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = gr; g.fillRect(x + ox - rad, y + oy - rad, rad * 2, rad * 2); } }
   fogTex = ctx.createPattern(c, 'repeat'); return fogTex;
 }
 /** Fog: low-res offscreen pass (mask in tile space -> iso transform -> animated dust texture), then upscaled softly. */
@@ -793,7 +855,9 @@ function updateEdge() {
 
 // ---------- camera / storms ----------
 const vel = { x: 0, y: 0, on: false };
+let wheelZ: null | { z: number; x: number; y: number } = null;
 function stepCamera(dt: number) {
+  if (wheelZ && !W.camTween) { const z = W.cam.z + (wheelZ.z - W.cam.z) * (1 - Math.exp(-dt * 16)); zoomAt(wheelZ.x, wheelZ.y, Math.abs(z - wheelZ.z) < 0.0008 ? wheelZ.z : z); if (W.cam.z === wheelZ.z) wheelZ = null; }
   if (W.dragging || W.camTween) return;
   const h = hardClamp(W.cam.x, W.cam.y); const out = Math.hypot(W.cam.x - h.x, W.cam.y - h.y);
   if (vel.on) { // inertial glide, exponential deceleration; much stronger drag once past the soft bounds
@@ -814,22 +878,34 @@ function zoomAt(sx: number, sy: number, z: number) { const before = s2w(sx, sy);
 // ---------- input ----------
 function setupInput() {
   const cv = W.canvas; const pts = new Map<number, { x: number; y: number }>();
-  let start = { x: 0, y: 0 }, moved = false, pinch0 = 0, z0 = 1, camStart = { x: 0, y: 0 }, lastMv = { x: 0, y: 0, t: 0 };
+  let start = { x: 0, y: 0 }, moved = false, pinch0 = 0, z0 = 1, camStart = { x: 0, y: 0 }, lastMv = { x: 0, y: 0, t: 0 }, mid0 = { x: 0, y: 0 };
   cv.addEventListener('pointerdown', e => { cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); vel.on = false;
     if (pts.size === 1) { start = { x: e.clientX, y: e.clientY }; moved = false; W.camTween = null; camStart = { ...W.cam }; lastMv = { x: e.clientX, y: e.clientY, t: performance.now() }; vel.x = vel.y = 0; }
-    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); z0 = W.cam.z; moved = true; } });
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; pinch0 = Math.hypot(a.x - b.x, a.y - b.y); z0 = W.cam.z; moved = true; mid0 = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; wheelZ = null; } });
   cv.addEventListener('pointermove', e => { if (!pts.has(e.pointerId)) return; pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-    if (pts.size === 2) { const [a, b] = [...pts.values()]; W.camTween = null; W.dragging = true; zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, z0 * Math.hypot(a.x - b.x, a.y - b.y) / pinch0); return; }
+    if (pts.size === 2) { const [a, b] = [...pts.values()]; W.camTween = null; W.dragging = true; const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      // two-finger pan follows the midpoint while pinching (it used to zoom only, so the map slid away from the fingers)
+      W.cam.x -= (m.x - mid0.x) / W.cam.z; W.cam.y -= (m.y - mid0.y) / W.cam.z; mid0 = m;
+      zoomAt(m.x, m.y, z0 * Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, pinch0)); return; }
     const dx = e.clientX - start.x, dy = e.clientY - start.y; if (Math.hypot(dx, dy) > 8) moved = true;
     if (moved) { W.camTween = null; W.dragging = true; rawCam.x = camStart.x - dx / W.cam.z; rawCam.y = camStart.y - dy / W.cam.z; W.cam.x = rawCam.x; W.cam.y = rawCam.y; softClamp();
       const t = performance.now(), dtm = Math.max(1, t - lastMv.t); const ivx = -(e.clientX - lastMv.x) / W.cam.z / dtm * 1000, ivy = -(e.clientY - lastMv.y) / W.cam.z / dtm * 1000;
       vel.x = vel.x * 0.6 + ivx * 0.4; vel.y = vel.y * 0.6 + ivy * 0.4; lastMv = { x: e.clientX, y: e.clientY, t }; } });
   const up = (e: PointerEvent) => { const was = pts.has(e.pointerId); pts.delete(e.pointerId); if (!was) return; if (pts.size === 0) W.dragging = false;
-    if (pts.size === 0 && !moved) tap(e.clientX, e.clientY);
+    if (pts.size === 0 && !moved) { if (e.pointerType !== 'mouse') ghost = { t: performance.now(), x: e.clientX, y: e.clientY }; tap(e.clientX, e.clientY); }
     if (pts.size === 0 && moved && performance.now() - lastMv.t < 90) { const sp = Math.hypot(vel.x, vel.y), cap = 4000; if (sp > cap) { vel.x *= cap / sp; vel.y *= cap / sp; } vel.on = sp > 60; }
     if (pts.size === 1) { const p = [...pts.values()][0]; start = p; camStart = { ...W.cam }; lastMv = { x: p.x, y: p.y, t: performance.now() }; vel.x = vel.y = 0; } };
   cv.addEventListener('pointerup', up); cv.addEventListener('pointercancel', up);
-  cv.addEventListener('wheel', e => { e.preventDefault(); W.camTween = null; zoomAt(e.clientX, e.clientY, W.cam.z * Math.exp(-Math.max(-60, Math.min(60, e.deltaY)) * 0.0035)); }, { passive: false });
+  // Ghost-click guard: on phones the browser fires a compatibility "click" after touchend, hit-tested AFTER our
+  // pointerup handler ran. A tap that opens a sheet (seed picker, building info) put the scrim under the finger,
+  // so that click closed the sheet again immediately. Swallow that one click.
+  let ghost = { t: -1e9, x: 0, y: 0 };
+  document.addEventListener('click', e => {
+    if (performance.now() - ghost.t < 650 && Math.hypot(e.clientX - ghost.x, e.clientY - ghost.y) < 40 && e.target !== cv) { e.preventDefault(); e.stopImmediatePropagation(); ghost.t = -1e9; }
+  }, true);
+  // mouse wheel / trackpad: accumulate a target zoom and ease toward it each frame (a notch used to jump ~20% at once)
+  cv.addEventListener('wheel', e => { e.preventDefault(); W.camTween = null; const d = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    const base = wheelZ ? wheelZ.z : W.cam.z; wheelZ = { z: clampZ(base * Math.exp(-Math.max(-120, Math.min(120, d)) * 0.0028)), x: e.clientX, y: e.clientY }; }, { passive: false });
 }
 /** Camera bounds: the (diamond-shaped) world, clamped in rotated tile space. */
 function hardClamp(x: number, y: number) {
@@ -852,8 +928,10 @@ function tap(x: number, y: number) {
   const w = s2w(x, y);
   for (const o of sorted) {
     if (o.t === 'rocks') continue;
-    const c = objCenter(o); const dw = (o.w + o.h) / 2 * TW; const bottom = iso(o.x + o.w, o.y + o.h).y; const h = o.t === 'plot' ? TH : dw * 0.95;
-    if (w.x > c.x - dw * 0.42 && w.x < c.x + dw * 0.42 && w.y < bottom - TH * 0.15 && w.y > bottom - h) { emit('tapObj', o, false); return; }
+    const c = objCenter(o); const dw = (o.w + o.h) / 2 * TW; const bottom = iso(o.x + o.w, o.y + o.h).y;
+    // plots: the whole visible soil bed (and the crops standing on it) is tappable, not just the lower diamond
+    const plot = o.t === 'plot'; const h = plot ? TH * (o.crop ? 1.5 : 1.25) : dw * 0.95; const hw = plot ? 0.46 : 0.42;
+    if (w.x > c.x - dw * hw && w.x < c.x + dw * hw && w.y < bottom - TH * (plot ? 0.05 : 0.15) && w.y > bottom - h) { emit('tapObj', o, false); return; }
   }
   const o = objAt(t.i, t.j); if (o && o.t !== 'rocks') { emit('tapObj', o, false); return; }
   emit('tapTile', t.i, t.j);
