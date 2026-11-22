@@ -32,6 +32,7 @@ const cur = (c: 'coins' | 'mars', n: number) => `${ic(c === 'coins' ? 'coin' : '
 
 // =============================== HUD ===============================
 export function buildHud() {
+  for (const k in hudCache) delete hudCache[k]; // HUD markup is recreated below
   setupTool();
   migrateGuide();
   $('#hud').innerHTML = `
@@ -65,27 +66,32 @@ export function buildHud() {
   updateHud();
 }
 let lastCoins = -1;
+/* HUD writes only touch the DOM when the value changed (updateHud runs every second and on every event). */
+const hudCache: Record<string, string> = {};
+function setText(sel: string, v: string) { if (hudCache[sel] === v) return; const e = $(sel); if (!e) return; hudCache[sel] = v; e.textContent = v; }
+function setHtml(sel: string, v: string) { if (hudCache['h:' + sel] === v) return; const e = $(sel); if (!e) return; hudCache['h:' + sel] = v; e.innerHTML = v; }
+function setStyle(sel: string, prop: string, v: string) { const k = 's:' + sel + prop; if (hudCache[k] === v) return; const e = $(sel) as HTMLElement; if (!e) return; hudCache[k] = v; (e.style as any)[prop] = v; }
 export function updateHud() {
-  $('#h-lvl').textContent = String(S.level);
+  setText('#h-lvl', String(S.level));
   const span = xpForNext() - xpForCur(); const pct = S.level >= MAX_LEVEL ? 100 : Math.min(100, ((S.xp - xpForCur()) / span) * 100);
-  $('#h-xp').style.width = pct + '%';
+  setStyle('#h-xp', 'width', pct + '%');
   const ring = $('#h-xp-ring'); if (ring) ring.setAttribute('stroke-dasharray', `${pct.toFixed(1)} 100`);
-  $('#h-coins').textContent = fmt(S.coins); $('#h-mars').textContent = fmt(S.mars);
+  setText('#h-coins', fmt(S.coins)); setText('#h-mars', fmt(S.mars));
   if (lastCoins >= 0 && S.coins !== lastCoins) bumpEl('#h-coins-pill'); lastCoins = S.coins;
-  $('#h-store').textContent = `${storageUsed()}/${storageCap()}`;
+  setText('#h-store', `${storageUsed()}/${storageCap()}`);
   $('#h-store-pill').classList.toggle('full', storageUsed() >= storageCap());
-  $('#h-pop').textContent = String(population());
-  $('#h-rp').textContent = fmt(S.rp); $('#h-rp-pill').classList.toggle('on', !!labObj() || S.rp > 0);
-  const rpTop = $('#h-rp-top'); if (rpTop) { rpTop.classList.toggle('on', !!labObj() || S.rp > 0); const n = $('#h-rp-top-n'); if (n) n.textContent = fmt(S.rp); }
+  setText('#h-pop', String(population()));
+  setText('#h-rp', fmt(S.rp)); $('#h-rp-pill').classList.toggle('on', !!labObj() || S.rp > 0);
+  const rpTop = $('#h-rp-top'); if (rpTop) { rpTop.classList.toggle('on', !!labObj() || S.rp > 0); setText('#h-rp-top-n', fmt(S.rp)); }
   const n = netByKey(S.netKey);
-  $('#h-net').innerHTML = `${ic(netCoin(n.key), 'ic coin')}${innerWidth < 500 ? n.short : n.name}${!isTon() && WAL.address && WAL.chainId !== n.chainId ? ic('i_warn', 'ic sm') : ''}`;
+  setHtml('#h-net', `${ic(netCoin(n.key), 'ic coin')}${innerWidth < 500 ? n.short : n.name}${!isTon() && WAL.address && WAL.chainId !== n.chainId ? ic('i_warn', 'ic sm') : ''}`);
   const ton = isTon(); const addr = ton ? TONW.address : WAL.address;
-  $('#h-usdt').textContent = ton ? (TONW.address ? (TONW.loading ? '…' : TONW.usdt ?? '--') : '--') : (WAL.address ? (WAL.loading ? '…' : WAL.usdt ?? '--') : '--');
-  const wb = $('#h-wallet'); if (wb) { wb.textContent = addr ? (ton ? shortTon(addr) : shortAddr(addr)) : (innerWidth < 500 ? 'Connect' : 'Connect Wallet'); wb.classList.toggle('on', !!addr); }
+  setText('#h-usdt', ton ? (TONW.address ? (TONW.loading ? '…' : TONW.usdt ?? '--') : '--') : (WAL.address ? (WAL.loading ? '…' : WAL.usdt ?? '--') : '--'));
+  const wb = $('#h-wallet'); if (wb) { setText('#h-wallet', addr ? (ton ? shortTon(addr) : shortAddr(addr)) : (innerWidth < 500 ? 'Connect' : 'Connect Wallet')); wb.classList.toggle('on', !!addr); }
   // hide USDT / network / connect until a wallet is used, or after the guide (level 3+)
   const cryptoOn = !!addr || !!S.sawWallet || (guideDone() && S.level >= 3);
   document.body.classList.toggle('crypto-show', cryptoOn);
-  ($('#b-sound img') as HTMLImageElement).src = A(S.sound ? 'i_sound' : 'i_mute');
+  { const im = $('#b-sound img') as HTMLImageElement; const src = A(S.sound ? 'i_sound' : 'i_mute'); if (im.getAttribute('src') !== src) im.src = src; }
   ensureDaily();
   $('#dot-missions').classList.toggle('show', dailyList().some(d => (S.daily.prog[d.key] || 0) >= d.goal && !S.daily.claimed[d.key]) || S.orders.some(o => hasItems(o.req)));
   renderQuests();
@@ -107,7 +113,11 @@ function renderQuests() {
 export function toast(msg: string, kind = 'info') {
   const el = document.createElement('div'); el.className = 'toast ' + kind;
   const icon = ({ mars: ic('token'), mission: ic('i_target'), usdt: ic('usdt'), built: ic('i_hammer'), coin: ic('coin'), sold: ic('i_gem'), need: ic('i_warn'), lock: ic('i_lock'), goat: ic('goat'), plant: ic('i_sprout'), rocket: ic('i_rocket'), research: ic('i_rp'), drone: ic('hf_drone'), share: ic('i_share'), info: ic('i_sparkle') } as any)[kind] ?? '';
-  el.innerHTML = `${icon}<span>${esc(msg)}</span>`; $('#toasts').appendChild(el);
+  el.innerHTML = `${icon}<span>${esc(msg)}</span>`;
+  // the same message tapped repeatedly replaces itself instead of stacking copies
+  const key = msg.replace(/\d+/g, '#'); // "Wheat ready in 5s" and "... 4s" are the same toast
+  for (const old of [...$('#toasts').children]) if ((old as HTMLElement).dataset.msg === key) old.remove();
+  el.dataset.msg = key; $('#toasts').appendChild(el);
   while ($('#toasts').children.length > 3) $('#toasts').firstElementChild!.remove();
   setTimeout(() => el.classList.add('out'), kind === 'need' ? 1600 : 2600); setTimeout(() => el.remove(), 3200);
 }

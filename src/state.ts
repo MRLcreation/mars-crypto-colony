@@ -84,13 +84,18 @@ function migrate(d: any): State {
   if (!d.guideSeen) d.guideSeen = [];
   return Object.assign(f, d);
 }
+let lastBody = '';
+/** Persist the save. Skipped when nothing changed since the last write (the 5 s autosave used to bump savedAt every
+ *  time, which marked the save dirty and re-pushed an identical state to the server every ~10 s). */
 export function save() {
+  const prev = S.savedAt; S.savedAt = 0; const body = JSON.stringify(S); S.savedAt = prev;
+  if (body === lastBody) return; lastBody = body;
   S.savedAt = now(); const json = JSON.stringify(S);
   try { localStorage.setItem(SAVE_KEY, json); } catch {}
   cloudSave(json); // Telegram CloudStorage sync (no-op outside Telegram)
 }
 /** Replace the in-memory save (used when Telegram CloudStorage holds a newer save than this device). */
-export function replaceState(d: any) { if (d && d.v === 1) { S = migrate(d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
+export function replaceState(d: any) { if (d && d.v === 1) { lastBody = ''; S = migrate(d); try { localStorage.setItem(SAVE_KEY, JSON.stringify(S)); } catch {} } }
 /** Fog-of-war zones: tile is revealed once its zone level <= S.revealed */
 export const isRevealed = (i: number, j: number) => { const z = zoneOf(i, j); return z >= 0 && ZONES[z].level <= (S.revealed || 1); };
 export function resetSave() { localStorage.removeItem(SAVE_KEY); S = freshState(); save(); location.reload(); }

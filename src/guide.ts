@@ -414,19 +414,22 @@ function finishGuide() {
   if (!wasReplay) setTimeout(() => { addCoins(100, 'Tutorial reward'); emit('toast', 'Guide complete! +100 coins. Keep growing your colony.', 'mission'); }, 500);
 }
 
-function closeIfBlocking(t: GuideTarget | null) {
+function closeIfBlocking(t: GuideTarget | null, stepChanged = false) {
   if (!t) return;
   const n = sheetName();
   if (!n || n === 'levelup' || n === 'finale') return;
   // World / tool targets can't be reached through a sheet (except the plant/factory/research sheets those steps use)
-  if (t.kind === 'obj' || t.kind === 'tool' || t.kind === 'wait') emit('guide-close');
+  if (t.kind === 'obj' || t.kind === 'tool' || t.kind === 'wait') { emit('guide-close'); return; }
+  // A new step that points at the bottom bar / Build button while the previous step's sheet is still open:
+  // on phones the sheet covers the bar, so the spotlit button could not be tapped. Close it once, on the step change.
+  if (stepChanged && t.kind === 'el' && t.sel && !t.sel.startsWith('#sheet') && !t.sel.startsWith('#placebar')) { const sel = t.sel, step = S.guide; setTimeout(() => { const el = $(sel); if (S.guide === step && sheetName() === n && el && !el.closest('#sheet')) emit('guide-close'); }, 900); }
 }
 function applyStep(s: GuideStep | null) {
   if (!s) { if (S.guide !== 'done') finishGuide(); return; }
   if (S.guide !== s.id) {
     S.guide = s.id; S.tutorial = s.stage;
     try { s.setup?.(); } catch {}
-    try { const t = s.target(); closeIfBlocking(t); } catch {}
+    try { const t = s.target(); closeIfBlocking(t, true); } catch {}
     save();
   }
 }
@@ -453,9 +456,9 @@ export function guideTick() {
     if (cur) {
       const p = $('#tutorial .tut-b p');
       const t = cur.textNow ? cur.textNow() : cur.text;
-      if (p && p.innerHTML !== t) p.innerHTML = t;
+      if (p && p.innerHTML !== t) { p.innerHTML = t; ovKey = ''; }
       const spd = $('#tutorial [data-a="guide-speed"]') as HTMLElement | null;
-      if (spd) spd.style.display = cur.canSpeed?.() ? '' : 'none';
+      if (spd) { const d = cur.canSpeed?.() ? '' : 'none'; if (spd.style.display !== d) { spd.style.display = d; ovKey = ''; } }
     }
   }
   positionOverlay(currentStep());
@@ -463,7 +466,7 @@ export function guideTick() {
 
 let lastHtml = '';
 export function renderGuide() {
-  migrateGuide();
+  migrateGuide(); ovKey = '';
   const el = $('#tutorial'); if (!el) return;
   const s = currentStep();
   applyStep(s);
@@ -487,7 +490,7 @@ export function renderGuide() {
     <b class="tut-n">Commander Nova · Colony guide</b>
     <p>${text}</p>
     <div class="tut-acts">
-      ${showSpeed ? `<button class="btn primary xs" data-a="guide-speed">${ic('i_bolt', 'ic sm')} Speed up</button>` : ''}
+      ${s.canSpeed && !showNext ? `<button class="btn primary xs" data-a="guide-speed"${showSpeed ? '' : ' style="display:none"'}>${ic('i_bolt', 'ic sm')} Speed up</button>` : ''}
       ${showNext ? `<button class="btn primary xs" data-a="guide-next">Next</button>` : ''}
       <button class="skip" data-a="tut-skip">Skip guide</button>
     </div>
@@ -533,48 +536,65 @@ function resolveRect(t: GuideTarget | null): DOMRect | null {
     if (el) { const r = el.getBoundingClientRect(); if (r.width + r.height > 0) return r; }
   }
   if (t.obj) {
-    const o = t.obj; const c = objCenter(o); const s = w2s(c.x, c.y - (o.h > 1 ? 50 : 20));
-    const z = W.cam.z || 1; const w = Math.max(72, (o.w || 1) * 70 * z); const h = Math.max(64, (o.h || 1) * 50 * z);
+    const o = t.obj; const c = objCenter(o); const z = W.cam.z || 1;
+    // farm plots: centre the hole on the plot itself (it used to sit above it, so tapping the middle of the
+    // spotlight on a zoomed-out phone landed on the tile behind the plot and nothing happened)
+    if (o.t === 'plot') { const s = w2s(c.x, c.y - 6); const w = Math.max(72, 118 * z), h = Math.max(60, 76 * z); return new DOMRect(s.x - w / 2, s.y - h / 2, w, h); }
+    const s = w2s(c.x, c.y - (o.h > 1 ? 50 : 20));
+    const w = Math.max(72, (o.w || 1) * 70 * z); const h = Math.max(64, (o.h || 1) * 50 * z);
     return new DOMRect(s.x - w / 2, s.y - h * 0.65, w, h);
   }
   return null;
 }
 
 let rafOn = false;
+/* The overlay runs every animation frame while guiding. It used to strip and re-add data-guide-target,
+ * reset the card's inline styles and read its layout every frame (forced style + layout ~650 times / 4 s).
+ * Now DOM writes only happen when the target, its rect, the viewport or the open sheet actually changes. */
+let ovKey = ''; let ovEls: Element[] = [];
+const css = new WeakMap<HTMLElement, Record<string, string>>();
+function setCss(el: HTMLElement, prop: string, v: string) { let c = css.get(el); if (!c) css.set(el, c = {}); if (c[prop] === v) return; c[prop] = v; if (prop.startsWith('--')) el.style.setProperty(prop, v); else (el.style as any)[prop] = v; }
+function setTargets(els: (Element | null | undefined)[]) {
+  const list = els.filter(Boolean) as Element[];
+  if (list.length === ovEls.length && list.every((e, k) => e === ovEls[k]) && list.every(e => e.hasAttribute('data-guide-target'))) return;
+  document.querySelectorAll('[data-guide-target]').forEach(n => { if (!list.includes(n)) n.removeAttribute('data-guide-target'); });
+  for (const e of list) if (!e.hasAttribute('data-guide-target')) e.setAttribute('data-guide-target', '1');
+  ovEls = list;
+}
 function positionOverlay(s: GuideStep | null) {
   const mask = $('#guide-mask'); const hand = $('#guide-hand'); const spot = $('#guide-spot');
   if (!mask || !hand || !spot) return;
   // Hide during cinematics and while a blocking finale is up
   if (!s || document.body.classList.contains('cinematic') || sheetOn('finale')) {
-    mask.classList.remove('show'); hand.classList.remove('show'); W.pointerHint = null;
-    document.querySelectorAll('[data-guide-target]').forEach(n => n.removeAttribute('data-guide-target'));
+    if (ovKey !== 'off') { mask.classList.remove('show'); hand.classList.remove('show'); setTargets([]); ovKey = 'off'; }
+    W.pointerHint = null;
     return;
   }
   const t = s.target();
   const r = resolveRect(t);
-  document.querySelectorAll('[data-guide-target]').forEach(n => n.removeAttribute('data-guide-target'));
-  if (t.sel) {
-    const el = $(t.sel);
-    el?.setAttribute('data-guide-target', '1');
-    if (el) {
-      const r0 = el.getBoundingClientRect();
-      const off = r0.bottom > innerHeight - 20 || r0.top < 20 || r0.right > innerWidth || r0.left < 0;
-      if (off) el.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
-    }
-  }
-  if (t.kind === 'tool') $('#tool .tool-b')?.setAttribute('data-guide-target', '1');
+  const selEl = t.sel ? $(t.sel) : null;
+  setTargets([selEl, t.kind === 'tool' ? $('#tool .tool-b') : null]);
   $('#buildBtn')?.classList.toggle('pulse', t.sel === '#buildBtn');
   document.querySelector('[data-nav="missions"]')?.classList.toggle('pulse', t.sel === '#nav [data-nav="missions"]');
-
+  if (t.obj && !sheetName()) W.pointerHint = { i: t.obj.x + (t.obj.w || 1) / 2, j: t.obj.y + (t.obj.h || 1) / 2 };
+  else W.pointerHint = null;
+  if (!rafOn) startRaf();
+  const sheet = sheetName() || ''; const key = `${s.id}|${t.kind}|${t.sel || ''}|${r ? [r.left, r.top, r.width, r.height].map(v => Math.round(v)).join(',') : '-'}|${innerWidth}x${innerHeight}|${sheet}|${W.place ? 1 : 0}`;
+  if (key === ovKey) return; ovKey = key;
+  if (selEl) {
+    const r0 = selEl.getBoundingClientRect();
+    const off = r0.bottom > innerHeight - 20 || r0.top < 20 || r0.right > innerWidth || r0.left < 0;
+    if (off) selEl.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' });
+  }
   mask.classList.add('show');
-  mask.classList.toggle('over-sheet', !!sheetName() || !!W.place);
-  if (!r) { spot.classList.add('off'); hand.classList.remove('show'); placeCard(null); if (!rafOn) startRaf(); return; }
+  mask.classList.toggle('over-sheet', !!sheet || !!W.place);
+  if (!r) { spot.classList.add('off'); hand.classList.remove('show'); placeCard(null); return; }
   const pad = t.pad ?? 14;
   const round = t.kind === 'obj' || t.kind === 'tool' ? 50 : 18;
   spot.classList.remove('off');
   const x = r.left - pad, y = r.top - pad, w = r.width + pad * 2, h = r.height + pad * 2;
-  spot.style.transform = `translate(${x}px,${y}px)`;
-  spot.style.width = w + 'px'; spot.style.height = h + 'px'; spot.style.borderRadius = (round === 50 ? Math.min(w, h) / 2 : round) + 'px';
+  setCss(spot, 'transform', `translate(${x}px,${y}px)`);
+  setCss(spot, 'width', w + 'px'); setCss(spot, 'height', h + 'px'); setCss(spot, 'borderRadius', (round === 50 ? Math.min(w, h) / 2 : round) + 'px');
   // pointing hand just outside the hole, bouncing toward the target centre
   const cx = r.left + r.width / 2, cy = r.top + r.height / 2;
   const hw = 56, hh = 64;
@@ -585,15 +605,12 @@ function positionOverlay(s: GuideStep | null) {
   if (hy + hh > vh - 4) hy = r.top - hh + 10;
   if (hx < 2) hx = 2; if (hy < 2) hy = 2;
   hand.classList.add('show');
-  hand.style.transform = `translate(${hx}px,${hy}px)`;
+  setCss(hand, 'transform', `translate(${hx}px,${hy}px)`);
   // rotate so the finger aims at the centre
   const ang = Math.atan2(cy - (hy + 20), cx - (hx + 28)) * 180 / Math.PI;
   // default finger points ~110 deg (down-left); we add a CSS variable
-  hand.style.setProperty('--rot', (ang - 110) + 'deg');
+  setCss(hand, '--rot', (ang - 110).toFixed(1) + 'deg');
   placeCard(r);
-  if (t.obj && !sheetName()) W.pointerHint = { i: t.obj.x + (t.obj.w || 1) / 2, j: t.obj.y + (t.obj.h || 1) / 2 };
-  else W.pointerHint = null;
-  if (!rafOn) startRaf();
 }
 
 function placeCard(r: DOMRect | null) {
@@ -675,6 +692,9 @@ function updateGoal() {
   const html = `<button class="goal-chip" data-a="goal-focus">${ic(g.icon)}<div><b>${g.short}</b><small>${g.text}</small></div></button>`;
   if (el.innerHTML !== html) el.innerHTML = html;
   el.classList.add('show');
+  // the quest cards sit in the same corner: push them below the chip so it never covers the first card
+  const h = Math.ceil(el.getBoundingClientRect().height) + 8; const v = h + 'px';
+  if (document.body.style.getPropertyValue('--goal-h') !== v) document.body.style.setProperty('--goal-h', v);
 }
 
 /** Test hook (debug builds). */
