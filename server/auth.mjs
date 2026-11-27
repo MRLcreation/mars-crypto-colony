@@ -14,7 +14,7 @@ export const signToken = (uid) => jwt.sign({ uid }, jwtSecret(), { algorithm: 'H
 export function readToken(req) {
   const h = req.headers.authorization || ''; const t = h.startsWith('Bearer ') ? h.slice(7) : '';
   if (!t) return null;
-  try { const p = jwt.verify(t, jwtSecret(), { algorithms: ['HS256'] }); return Number(p.uid) || null; } catch { return null; }
+  try { const p = jwt.verify(t, jwtSecret(), { algorithms: ['HS256'] }); const uid = Number(p?.uid); return Number.isSafeInteger(uid) && uid > 0 ? uid : null; } catch { return null; }
 }
 
 /**

@@ -8,7 +8,7 @@ import { sha256 } from './auth.mjs';
 import { hit } from './ratelimit.mjs';
 import { LEVEL_XP, MAX_LEVEL, MISSION_METRICS, pkgFor } from './rules.mjs';
 import { verifyEvm, verifyTon } from './chain.mjs';
-import { creditTopup, removeFromGuild, grantReferralTiers, qualifiedReferrals } from './api.mjs';
+import { creditTopup, removeFromGuild, grantReferralTiers, qualifiedReferrals, intId } from './api.mjs';
 
 const admin = express.Router();
 const COOKIE = 'mcc_admin';
@@ -80,7 +80,7 @@ admin.get('/stats', async (_req, res) => {
 // ---------- users ----------
 const SORTS = { id: 'u.id', created: 'u.created_at', seen: 'u.last_seen', level: 'u.level', coins: 'u.coins', value: 'u.colony_value', name: 'lower(u.display_name)' };
 admin.get('/users', async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1); const size = Math.min(100, Math.max(5, Number(req.query.size) || 25));
+  const page = Math.min(100000, Math.max(1, Math.floor(Number(req.query.page)) || 1)); const size = Math.min(100, Math.max(5, Number(req.query.size) || 25));
   const sort = SORTS[req.query.sort] || 'u.id'; const dir = req.query.dir === 'asc' ? 'ASC' : 'DESC';
   const w = []; const p = [];
   const s = clean(req.query.search, 80);
@@ -97,7 +97,7 @@ admin.get('/users', async (req, res) => {
      FROM users u ${where} ORDER BY ${sort} ${dir} NULLS LAST, u.id DESC LIMIT $${p.length - 1} OFFSET $${p.length}`, p);
   res.json({ ok: true, total, page, size, rows });
 });
-const uid = req => Number(req.params.id) || 0;
+const uid = req => intId(req.params.id);
 admin.get('/users/:id', async (req, res) => {
   const id = uid(req); const u = (await q('SELECT * FROM users WHERE id = $1', [id])).rows[0]; if (!u) return res.status(404).json({ ok: false, error: 'not found' });
   const [save, ledger, topups, refs, referrer, guild, auditRows, days, tierRows] = await Promise.all([
@@ -203,7 +203,7 @@ admin.get('/missions', async (_req, res) => res.json({ ok: true, metrics: MISSIO
 function missionBody(b) {
   const m = { key: String(b.key), name: clean(b.name, 60), goal: Math.round(Number(b.goal)), coins: Math.round(Number(b.coins) || 0), mars: Math.round(Number(b.mars) || 0), icon: clean(b.icon, 30) || 'i_target', active: b.active !== false, sort: Math.round(Number(b.sort) || 0) };
   if (!MISSION_METRICS.includes(m.key)) throw new Error('metric must be one of ' + MISSION_METRICS.join(', '));
-  if (!m.name || !(m.goal > 0) || m.coins < 0 || m.mars < 0 || m.coins > 100000 || m.mars > 10000) throw new Error('invalid mission values');
+  if (!m.name || !(m.goal > 0) || m.goal > 1_000_000 || Math.abs(m.sort) > 1_000_000 || m.coins < 0 || m.mars < 0 || m.coins > 100000 || m.mars > 10000) throw new Error('invalid mission values');
   return m;
 }
 async function dupActive(m, id = 0) { return m.active && (await q('SELECT 1 FROM missions WHERE active AND key = $1 AND id <> $2', [m.key, id])).rows.length > 0; }
@@ -267,7 +267,7 @@ admin.get('/guilds/:id', async (req, res) => {
   res.json({ ok: true, guild: g, members });
 });
 admin.post('/guilds/:id/kick', async (req, res) => {
-  const gid = uid(req); const user = Number(req.body?.userId) || 0;
+  const gid = uid(req); const user = intId(req.body?.userId);
   const m = (await q('SELECT 1 FROM guild_members WHERE user_id = $1 AND guild_id = $2', [user, gid])).rows[0]; if (!m) return res.status(404).json({ ok: false, error: 'not a member' });
   const r = await tx(db => removeFromGuild(db, user)); await act(req, 'guild.kick', user, { guild: gid, ...r }); res.json({ ok: true, ...r });
 });
@@ -285,12 +285,17 @@ admin.post('/users/:id/referral-tiers', async (req, res) => {
   await act(req, 'referral.recheck', id, { granted }); res.json({ ok: true, granted, qualified: await qualifiedReferrals(pool, id) });
 });
 admin.get('/audit', async (req, res) => {
-  const page = Math.max(1, Number(req.query.page) || 1); const size = 50; const a = clean(req.query.action, 40);
+  const page = Math.min(100000, Math.max(1, Math.floor(Number(req.query.page)) || 1)); const size = 50; const a = clean(req.query.action, 40);
   const p = a ? ['%' + a + '%'] : []; const where = a ? 'WHERE a.action ILIKE $1' : '';
   const total = (await q(`SELECT count(*)::int AS n FROM audit_log a ${where}`, p)).rows[0].n;
   const { rows } = await q(`SELECT a.*, u.display_name AS target_name FROM audit_log a LEFT JOIN users u ON u.id = a.target_user ${where} ORDER BY a.id DESC LIMIT ${size} OFFSET ${(page - 1) * size}`, p);
   res.json({ ok: true, total, page, size, rows });
 });
 
-admin.use((err, _req, res, _next) => { console.error('admin error', err); res.status(500).json({ ok: false, error: 'server error' }); });
+admin.use((err, _req, res, _next) => {
+  const st = Number(err?.status || err?.statusCode) || 500;
+  if (st < 500) return res.status(st).json({ ok: false, error: err?.type === 'entity.parse.failed' ? 'invalid JSON' : 'bad request' });
+  if (['22003', '22P02', '22007', '22008', '22021', '22P05', '54000'].includes(err?.code)) return res.status(400).json({ ok: false, error: 'invalid value' });
+  console.error('admin error', err); res.status(500).json({ ok: false, error: 'server error' });
+});
 export default admin;

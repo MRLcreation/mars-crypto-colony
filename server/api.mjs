@@ -10,6 +10,8 @@ import { rateLimit, hit } from './ratelimit.mjs';
 
 const api = express.Router();
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, n);
+/** Positive safe integer id or 0 (rejects '1e30', '1.5', 'abc', values beyond bigint range). */
+export const intId = v => { const n = typeof v === 'string' && /^\d{1,15}$/.test(v) ? Number(v) : typeof v === 'number' ? v : NaN; return Number.isSafeInteger(n) && n > 0 ? n : 0; };
 const publicUser = u => ({ id: u.id, name: u.display_name, referralCode: u.referral_code, telegram: !!u.telegram_id, wallet: u.wallet_address, level: u.level, banned: u.banned });
 
 api.use(rateLimit('api', 240, 60_000));
@@ -110,6 +112,7 @@ api.post('/auth/wallet/nonce', auth, async (req, res) => {
 });
 api.post('/auth/wallet', auth, rateLimit('wallet', 20, 600_000), async (req, res) => {
   const { address, signature, nonce } = req.body || {};
+  if (typeof nonce !== 'string' || !/^[0-9a-f]{24}$/.test(nonce) || typeof address !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(address)) return res.status(400).json({ ok: false, error: 'bad request' });
   const n = (await q('DELETE FROM wallet_nonces WHERE nonce = $1 AND user_id = $2 AND created_at > now() - interval \'15 minutes\' RETURNING nonce', [String(nonce || ''), req.user.id])).rows[0];
   if (!n) return res.status(400).json({ ok: false, error: 'nonce expired' });
   let rec; try { rec = recoverWallet(walletMessage(address, nonce, req.headers['x-forwarded-host'] || req.headers.host), String(signature || '')); } catch { return res.status(400).json({ ok: false, error: 'bad signature' }); }
@@ -179,14 +182,15 @@ api.post('/save', auth, async (req, res) => {
   const uid = req.user.id; const t = Date.now();
   if (t - (lastPush.get(uid) || 0) < Number(process.env.SAVE_MIN_INTERVAL_MS || 1500)) return res.status(429).json({ ok: false, error: 'saving too often', retryMs: 2000 });
   lastPush.set(uid, t);
-  const { baseVersion = 0, state, meta = {} } = req.body || {};
+  const { baseVersion = 0, state } = req.body || {}; const meta = req.body?.meta && typeof req.body.meta === 'object' ? req.body.meta : {};
   if (JSON.stringify(state || null).length > LIMITS.maxSaveBytes) return res.status(413).json({ ok: false, error: 'save too large' });
   const out = await tx(async db => {
+    await db.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [uid]); // serialises saves of one account (also the very first save, which has no saves row to lock)
     const row = (await db.query('SELECT state, version, force_replace, extract(epoch from updated_at) AS ts FROM saves WHERE user_id = $1 FOR UPDATE', [uid])).rows[0];
     if (row && row.force_replace && Number(baseVersion) !== row.version) return { status: 409, body: { ok: false, conflict: 'forced', version: row.version, state: row.state } };
     if (row && Number(baseVersion) !== row.version && !row.force_replace) return { status: 409, body: { ok: false, conflict: 'version', version: row.version, state: row.state } };
     // grants the client says it applied (S.srvApplied) that are still undelivered
-    const applied = Array.isArray(state?.srvApplied) ? state.srvApplied.map(Number).filter(Number.isFinite).slice(-500) : [];
+    const applied = Array.isArray(state?.srvApplied) ? state.srvApplied.map(intId).filter(Boolean).slice(-500) : [];
     const acked = applied.length ? (await db.query('SELECT id, currency, amount FROM ledger WHERE user_id = $1 AND delivered_at IS NULL AND id = ANY($2)', [uid, applied])).rows : [];
     const extraCoins = acked.filter(g => g.currency === 'coins').reduce((a, g) => a + g.amount, 0);
     const extraMars = acked.filter(g => g.currency === 'mars').reduce((a, g) => a + g.amount, 0);
@@ -287,7 +291,11 @@ api.post('/guilds', auth, rateLimit('guild-create', 5, 3_600_000, req => req.use
   if (req.user.level < 2) return res.status(403).json({ ok: false, error: 'Reach level 2 to found a guild' });
   try {
     const g = await tx(async db => {
-      if ((await db.query('SELECT 1 FROM guild_members WHERE user_id = $1 FOR UPDATE', [req.user.id])).rows[0]) { const e = new Error('in guild'); e.code = 'INGUILD'; throw e; }
+      const me = (await db.query('SELECT coins FROM users WHERE id = $1 FOR UPDATE', [req.user.id])).rows[0]; // one join/create at a time per player
+      if ((await db.query('SELECT 1 FROM guild_members WHERE user_id = $1', [req.user.id])).rows[0]) { const e = new Error('in guild'); e.code = 'INGUILD'; throw e; }
+      // anti-cheat: founding costs coins that must exist in the last accepted cloud save
+      if (Number(me?.coins) < GUILD.createCost) { const e = new Error('coins'); e.code = 'NOCOINS'; throw e; }
+      await db.query('UPDATE users SET coins = coins - $2 WHERE id = $1', [req.user.id, GUILD.createCost]);
       const g = (await db.query('INSERT INTO guilds (name, tag, emblem, owner_id, description, member_cap, chest_goal) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *',
         [name, tag, emblem, req.user.id, clean(req.body?.description, 120), GUILD.cap, GUILD.chestGoal])).rows[0];
       await db.query(`INSERT INTO guild_members (user_id, guild_id, role) VALUES ($1,$2,'owner')`, [req.user.id, g.id]); return g;
@@ -295,12 +303,14 @@ api.post('/guilds', auth, rateLimit('guild-create', 5, 3_600_000, req => req.use
     res.json({ ok: true, guild: g, cost: GUILD.createCost });
   } catch (e) {
     if (e.code === 'INGUILD') return res.status(409).json({ ok: false, error: 'Leave your current guild first' });
+    if (e.code === 'NOCOINS') return res.status(400).json({ ok: false, error: 'Not enough coins (sync your colony first)' });
     if (e.code === '23505') return res.status(409).json({ ok: false, error: 'That guild name is taken' }); throw e;
   }
 });
 api.post('/guilds/:id/join', auth, rateLimit('guild-join', 20, 3_600_000, req => req.user.id), async (req, res) => {
-  const id = Number(req.params.id) || 0;
+  const id = intId(req.params.id); if (!id) return res.status(404).json({ ok: false, error: 'No such guild' });
   const r = await tx(async db => {
+    await db.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [req.user.id]); // one join/create at a time per player
     const g = (await db.query('SELECT id, member_cap FROM guilds WHERE id = $1 FOR UPDATE', [id])).rows[0]; if (!g) return [404, 'No such guild'];
     const cur = (await db.query('SELECT guild_id FROM guild_members WHERE user_id = $1', [req.user.id])).rows[0];
     if (cur) return cur.guild_id === id ? [200] : [409, 'Leave your current guild first'];
@@ -322,13 +332,16 @@ api.post('/guilds/leave', auth, async (req, res) => { const r = await tx(db => r
 api.post('/guilds/donate', auth, rateLimit('guild-donate', 60, 3_600_000, req => req.user.id), async (req, res) => {
   if (Number(req.body?.amount) !== GUILD.donate) return res.status(400).json({ ok: false, error: 'bad amount' });
   // anti-cheat: a donation must be covered by the coins in the last accepted cloud save
-  if (Number(req.user.coins) < GUILD.donate) return res.status(400).json({ ok: false, error: 'Not enough coins (sync your colony first)' });
+  // (atomic check-and-spend, so parallel requests cannot donate more than the player has)
   const r = await tx(async db => {
-    const m = (await db.query('UPDATE guild_members SET donated = donated + $2 WHERE user_id = $1 RETURNING guild_id, donated', [req.user.id, GUILD.donate])).rows[0]; if (!m) return null;
-    await db.query('UPDATE users SET coins = GREATEST(0, coins - $2) WHERE id = $1', [req.user.id, GUILD.donate]);
+    const paid = (await db.query('UPDATE users SET coins = coins - $2 WHERE id = $1 AND coins >= $2 RETURNING coins', [req.user.id, GUILD.donate])).rows[0];
+    if (!paid) return 'coins';
+    const m = (await db.query('UPDATE guild_members SET donated = donated + $2 WHERE user_id = $1 RETURNING guild_id, donated', [req.user.id, GUILD.donate])).rows[0];
+    if (!m) { const e = new Error('rollback'); e.code = 'NOGUILD'; throw e; }
     const g = (await db.query('UPDATE guilds SET chest = LEAST(chest + $2, chest_goal * 4) WHERE id = $1 RETURNING chest, chest_goal', [m.guild_id, GUILD.donate])).rows[0];
     return { ...g, donated: m.donated };
-  });
+  }).catch(e => { if (e.code === 'NOGUILD') return null; throw e; });
+  if (r === 'coins') return res.status(400).json({ ok: false, error: 'Not enough coins (sync your colony first)' });
   if (!r) return res.status(409).json({ ok: false, error: 'Join a guild first' });
   res.json({ ok: true, ...r });
 });
@@ -415,5 +428,9 @@ api.get('/topups', auth, async (req, res) => {
   res.json({ ok: true, topups: rows });
 });
 
-api.use((err, _req, res, _next) => { console.error('api error', err); res.status(500).json({ ok: false, error: 'server error' }); });
+api.use((err, _req, res, _next) => {
+  const st = Number(err?.status || err?.statusCode) || 500; if (st < 500) return res.status(st).json({ ok: false, error: 'bad request' });
+  if (['22003', '22P02', '22021', '22P05', '54000'].includes(err?.code)) return res.status(400).json({ ok: false, error: 'bad request' }); // out-of-range / malformed value
+  console.error('api error', err); res.status(500).json({ ok: false, error: 'server error' });
+});
 export default api;

@@ -45,6 +45,14 @@ export async function createApp({ databaseUrl = process.env.DATABASE_URL } = {})
     if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/admin')) return res.status(404).json({ ok: false, error: 'not found' });
     try { res.set('cache-control', 'no-cache').type('html').send(await readFile(join(DIST, 'index.html'))); } catch { res.status(404).send('build missing: run npm run build'); }
   });
+  // Last-resort error handler: malformed JSON / oversized bodies become JSON 4xx; anything else a JSON 500 (no HTML stack pages).
+  app.use((err, req, res, _next) => {
+    const status = Number(err?.status || err?.statusCode) || 500;
+    if (status >= 500) console.error('server error', req.method, req.path, err);
+    if (res.headersSent) return;
+    const error = err?.type === 'entity.parse.failed' ? 'invalid JSON' : err?.type === 'entity.too.large' ? 'request too large' : status < 500 ? 'bad request' : 'server error';
+    res.status(status >= 400 && status < 600 ? status : 500).json({ ok: false, error });
+  });
   return app;
 }
 
