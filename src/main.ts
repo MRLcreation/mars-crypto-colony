@@ -4,7 +4,7 @@ import '@fontsource/baloo-2/latin-700.css';
 import './style.css';
 import { quality, groundCacheStats } from './world';
 import { initWorld, loadImages, frame, w2s, objCenter, DECO_SPRITES, W, startDustStorm, WALK_FRAMES, startReveal, alignSnapshot, placementValid, SPRITE_FIT } from './world';
-import { buildHud, tick, tutRender, updateHud, debugApi } from './game';
+import { buildHud, tick, tutRender, updateHud, debugApi, drainPendXp, resumeFinale } from './game';
 import { guideApi } from './guide';
 import { BUILDINGS } from './data';
 import { S, save, fillOrders, ensureDaily, DEBUG, replaceState, SAVE_KEY, rs, cropSpeed, factorySpeed, deliveryMul, miningRate, penMax, orderSlots, rpPerMin } from './state';
@@ -47,6 +47,8 @@ async function boot() {
     sfx('build'); document.getElementById('splash')!.classList.add('gone'); document.body.classList.add('playing');
     setTimeout(() => document.getElementById('splash')?.remove(), 700);
     tutRender(); updateHud(); save(); startSync();
+    setTimeout(resumeFinale, 1500);
+    if (S.pendXp) setTimeout(drainPendXp, 1200); // delivery XP from a drone that was still flying when the page closed
   };
   play.addEventListener('click', start);
   if (DEBUG && new URLSearchParams(location.search).has('autoplay')) start();

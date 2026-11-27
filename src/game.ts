@@ -178,6 +178,7 @@ function handleObj(o: Obj, viaBubble: boolean) {
   if (o.t === 'lab') { if (researchReady()) { claimResearch(); return; } openPanel_('research', o); guideTick(); return; }
   if (o.t === 'hq') { openPanel_('missions'); return; }
   if (o.t === 'spaceport' && S.shuttle) { toast('The first interplanetary shuttle has landed here!', 'rocket'); return; }
+  if (o.t === 'spaceport' && !document.body.classList.contains('cinematic')) { startFinale(o); return; } // finale interrupted by a reload: replay it
   openPanel_('info', o);
 }
 
@@ -317,6 +318,8 @@ function landPrompt(i: number, j: number) {
    <p class="muted tiny">Want premium land? Land deed collectibles in the Market give +25% crop speed.</p></div>`, 'land');
 }
 function buyLand(i: number, j: number) {
+  if (!Number.isInteger(i) || !Number.isInteger(j) || isOwned(i, j)) { closePanel(); return; }
+  if (!inMap(i, j) || !isRevealed(i, j) || !regionUnlocked(regionOf(i, j)) || isRoad(i, j) || objAt(i, j)) { toast('This tile cannot be claimed yet', 'need'); sfx('error'); closePanel(); return; }
   const N = [[1, 0], [-1, 0], [0, 1], [0, -1]];
   const adj = N.some(([a, b]) => isOwned(i + a, j + b) || (isRoad(i + a, j + b) && N.some(([c, d]) => isOwned(i + a + c, j + b + d))));
   if (!adj) { toast('Land must connect to your colony', 'need'); sfx('error'); return; }
@@ -352,15 +355,17 @@ function expandSpot(w: number, h: number, reserve: number): { i: number; j: numb
 }
 function startPlace(t: string, deed?: string, nftUid?: number) {
   closePanel(); const b = BUILDINGS[t]; const w = deed ? 2 : b.w, h = deed ? 2 : b.h;
-  let best: [number, number] | null = null;
+  let best: [number, number] | null = null; let short = '';
   outer: for (let r = 0; r < 20; r++) for (let i = 8 - r; i <= 8 + r; i++) for (let j = 8 - r; j <= 8 + r; j++) if (placementValid(t, i, j, w, h, !!deed)) { best = [i, j]; break outer; }
   if (!best && !deed) {
     const exp = expandSpot(w, h, 0);
     if (exp) {
       let land = 0, n0 = S.owned.length;
       for (let k = 0; k < exp.buy.length; k++) land += landCostAt(n0 + k);
-      const need = land + b.cost + (b.costMars || 0) - S.coins;
-      if (need > 0 && isGuiding() && need <= 500) addCoins(need, 'Colony fund: land for ' + b.name);
+      let need = land + (nftUid ? 0 : b.cost) - S.coins;
+      if (need > 0 && isGuiding() && need <= 500) { addCoins(need, 'Colony fund: land for ' + b.name); need = 0; }
+      const affordable = need <= 0 && (nftUid || (b.costMars || 0) <= S.mars);
+      if (!affordable) { exp.buy.length = 0; short = need > 0 ? `Need more: ${fmt(need)} coins for land + ${b.name}` : `Need more: ${(b.costMars || 0) - S.mars} MARS`; }
       // buy in an order that stays connected to the colony
       let left = [...exp.buy], guard = 0;
       while (left.length && guard++ < 16) {
@@ -384,7 +389,7 @@ function startPlace(t: string, deed?: string, nftUid?: number) {
   W.place = { t, i, j, w, h, deed }; (W.place as any).nft = nftUid;
   const c = iso(i + w / 2, j + h / 2); focusOn(c.x, c.y);
   $('#placebar').classList.add('show'); updatePlaceBar(); document.body.classList.add('placing');
-  if (!best) toast(deed ? 'No free tiles in unlocked regions' : 'No free land — buy more land tiles first', 'need');
+  if (!best) toast(deed ? 'No free tiles in unlocked regions' : short || 'No free land — buy more land tiles first', 'need');
 }
 function updatePlaceBar() {
   const P = W.place!; const ok = placementValid(P.t, P.i, P.j, P.w, P.h, !!P.deed);
@@ -446,6 +451,7 @@ export function closePanel() {
     if (S.level >= 3) markGuide('lvl-3');
     afterLevelModal();
   }
+  if (was === 'finale' && lvQueue.length) setTimeout(showNextLevel, 250);
   setTimeout(() => guideTick(), 80);
 }
 export function renderPanel() {
@@ -541,7 +547,7 @@ const PANELS = {
       ${!it.placed && !it.assigned ? `<button class="btn ghost sm" data-a="list" data-u="${it.uid}">List for sale</button>` : ''}</div>`}</div>`; }).join('')}</div>`;
   },
   list(uid: number) {
-    const it = S.inv.find(i => i.uid === uid)!; const c = CATALOG.find(x => x.id === it.cat)!;
+    const it = S.inv.find(i => i.uid === uid); if (!it) return PANELS.inventory(); const c = CATALOG.find(x => x.id === it.cat)!;
     return `<h2>List for sale</h2><div class="center">${ic(c.art, 'art')}<b>${c.name}</b><p class="muted">Set your price. Demo players may buy it if the price is fair (≤130% of floor). 2.5% market fee.</p>
      <div class="price-in">${ic(c.cur === 'coins' ? 'coin' : 'token')}<input id="list-price" type="number" min="1" value="${Math.round(c.price * 1.1)}"></div>
      <button class="btn primary big" data-a="list-ok" data-u="${uid}">List on Marketplace</button></div>`;
@@ -834,13 +840,13 @@ document.addEventListener('click', async e => {
     case 'claim-daily': { const m = DAILY.find(x => x.key === d.k)!; if (S.daily.claimed[m.key]) break; S.daily.claimed[m.key] = true; addCoins(m.coins, `Daily mission: ${m.name}`); addMars(m.mars, 'Daily mission reward'); toast(`Mission reward: +${m.coins} coins, +${m.mars} MARS`, 'mars'); flyIcons('token', el.getBoundingClientRect().left, el.getBoundingClientRect().top, '#h-mars-pill', 5); save(); renderPanel(); guideTick(); break; }
     case 'buy-nft': buyNft(d.c!); break;
     case 'buy-listing': buyNft(d.c!, Number(d.p), d.l); break;
-    case 'place-nft': { const it = S.inv.find(i => i.uid === Number(d.u))!; const c = CATALOG.find(x => x.id === it.cat)!;
+    case 'place-nft': { const it = S.inv.find(i => i.uid === Number(d.u)); if (!it || it.placed || it.listed) { renderPanel(); break; } const c = CATALOG.find(x => x.id === it.cat)!;
       if (c.place === 'land') startPlace('plot', c.id, it.uid); else startPlace(c.place!, undefined, it.uid); break; }
-    case 'assign': { const it = S.inv.find(i => i.uid === Number(d.u))!; it.assigned = !it.assigned; toast(it.assigned ? 'Assigned to your colony — bonus active!' : 'Unassigned'); syncAgents(); save(); renderPanel(); break; }
+    case 'assign': { const it = S.inv.find(i => i.uid === Number(d.u)); if (!it || it.listed) { renderPanel(); break; } it.assigned = !it.assigned; toast(it.assigned ? 'Assigned to your colony — bonus active!' : 'Unassigned'); syncAgents(); save(); renderPanel(); break; }
     case 'list': openPanel_('list', Number(d.u)); break;
-    case 'list-ok': { const it = S.inv.find(i => i.uid === Number(d.u))!; const p = Math.max(1, Math.round(Number(($('#list-price') as HTMLInputElement).value) || 0));
+    case 'list-ok': { const it = S.inv.find(i => i.uid === Number(d.u)); if (!it || it.placed || it.assigned || it.listed) { openPanel_('inventory'); break; } const p = Math.max(1, Math.round(Number(($('#list-price') as HTMLInputElement).value) || 0));
       it.listed = { price: p, at: now(), sellAt: now() + (30 + Math.random() * 60) * 1000 / Math.max(1, TIME_SCALE / 2) }; toast('Listed on the marketplace!', 'sold'); save(); openPanel_('inventory'); break; }
-    case 'unlist': { const it = S.inv.find(i => i.uid === Number(d.u))!; it.listed = undefined; save(); renderPanel(); break; }
+    case 'unlist': { const it = S.inv.find(i => i.uid === Number(d.u)); if (!it) { renderPanel(); break; } it.listed = undefined; save(); renderPanel(); break; }
     case 'connect': doConnect(); break;
     case 'disconnect': if (isTon()) await tonDisconnect(); else disconnect(); break;
     case 'refresh-bal': if (isTon()) refreshTonBalance(); else refreshBalance(); break;
@@ -865,7 +871,7 @@ document.addEventListener('click', async e => {
     case 'chest': guildAct('POST', '/guilds/chest', undefined, j => { S.chestClaimed = true; applyGrants(j.grants || []); confettiBurst(60); }); break;
     case 'copy-ref': { const v = ($('#reflink') as HTMLInputElement).value; navigator.clipboard?.writeText(v).catch(() => {}); toast('Referral link copied!'); bump('invite'); save(); break; }
     case 'share-ref': { const how = shareLink(($('#reflink') as HTMLInputElement).value, 'Build a crypto colony on Mars with me! Farm, mine MARS and collect NFTs in Mars Crypto Colony.'); if (how === 'copied') toast('Referral link copied!'); bump('invite'); save(); break; }
-    case 'season-claim': { const k = Number(d.k); const [, c, m] = SEASON_TIERS[k]; (S.seasonClaimed ||= []).push(k); if (c) addCoins(c, 'Season reward'); if (m) addMars(m, 'Season reward'); toast('Season reward claimed!', 'mars'); save(); renderPanel(); break; }
+    case 'season-claim': { const k = Number(d.k); const tier = SEASON_TIERS[k]; if (!tier || (S.seasonClaimed || []).includes(k) || S.season < tier[0]) break; const [, c, m] = tier; (S.seasonClaimed ||= []).push(k); if (c) addCoins(c, 'Season reward'); if (m) addMars(m, 'Season reward'); toast('Season reward claimed!', 'mars'); save(); renderPanel(); break; }
     case 'research': { const l = labObj(); if (!l) { toast(S.level < 2 ? 'Research unlocks at level 2' : 'Build a Research Lab (Build > Tech) to make Research Points', S.level < 2 ? 'lock' : 'research'); break; } if (researchReady()) claimResearch(); openPanel_('research', l); break; }
     case 'tech-sel': techSel = d.t!; renderPanel(); break;
     case 'tech-start': startResearch(d.t!); break;
@@ -906,17 +912,23 @@ function deliver(id: number) {
   if (!hasItems(o.req)) { toast('Need more: ' + missing(o.req), 'need'); sfx('error'); return; }
   takeItems(o.req); S.orders = S.orders.filter(x => x !== o);
   markGuide('drone-sent');
+  // Rewards are banked immediately (a reload during the drone flight used to lose them); XP is held in S.pendXp and
+  // applied when the drone lands so the level-up modal does not cover the flight (and on the next boot if reloaded).
   const coins = Math.round(o.coins * deliveryMul()); closePanel(); sfx('whoosh');
+  addCoins(coins, `Drone delivery to ${o.from}`); if (o.mars) addMars(o.mars, 'Delivery bonus');
+  S.stats.deliveries++; bump('deliver'); S.pendXp = (S.pendXp || 0) + o.xp;
+  const n = makeOrder(); n.readyAt = now() + 4000 * (1 - rs('drone') / 100); S.orders.push(n);
   const hq = S.objects.find(x => x.t === 'hq')!; const c = objCenter(hq); focusOn(c.x, c.y - 100);
   launchDrone(); toast(`Drone launched to ${o.from}!`, 'drone');
   setTimeout(() => {
-    addCoins(coins, `Drone delivery to ${o.from}`); addXp(o.xp); if (o.mars) { addMars(o.mars, 'Delivery bonus'); toast(`Delivery bonus: +${o.mars} MARS`, 'mars'); }
-    S.stats.deliveries++; bump('deliver'); floatText(c.x, c.y - 160, `+${coins}`, '#ffd54a', 30); sparks(c.x, c.y - 140, 18);
+    drainPendXp(); if (o.mars) toast(`Delivery bonus: +${o.mars} MARS`, 'mars');
+    floatText(c.x, c.y - 160, `+${coins}`, '#ffd54a', 30); sparks(c.x, c.y - 140, 18);
     const s = w2s(c.x, c.y - 140); flyIcons('coin', s.x, s.y, '#h-coins-pill', 8); sfx('coin'); toast(`Delivery complete! +${coins} coins`, 'coin');
-    const n = makeOrder(); n.readyAt = now() + 4000 * (1 - rs('drone') / 100); S.orders.push(n); guideTick(); save(); updateHud();
+    guideTick(); save(); updateHud();
   }, 1900);
-  save();
+  save(); updateHud();
 }
+export function drainPendXp() { const x = S.pendXp || 0; if (x > 0) { S.pendXp = 0; addXp(x); save(); } }
 
 // =============================== level-up / finale ===============================
 const lvQueue: number[] = [];
@@ -928,6 +940,8 @@ function afterLevelModal() {
   if (lvQueue.length) { setTimeout(showNextLevel, 250); return; }
   if (S.level >= 12 && !count('spaceport')) setTimeout(() => toast('Build the Interplanetary Spaceport to welcome the first shuttle!', 'rocket'), 400);
 }
+/** The shuttle finale is not saved mid-animation: if the page closed before it landed, replay it on the next start. */
+export function resumeFinale() { const p = S.objects.find(o => o.t === 'spaceport'); if (p && !S.shuttle && !document.body.classList.contains('cinematic')) startFinale(p); }
 export function startFinale(port: Obj) {
   closePanel(); document.body.classList.add('cinematic'); const c = iso(port.x + 1.5, port.y + 1.5); focusOn(c.x, c.y - 120, 0.7, 1.4);
   $('#cine').innerHTML = `<div class="cine-t">INCOMING TRANSMISSION</div><div class="cine-s">The first interplanetary shuttle is approaching Mars…</div>`; $('#cine').classList.add('show');

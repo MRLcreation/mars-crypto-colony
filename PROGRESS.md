@@ -86,3 +86,17 @@
 - 2026-11-22 16:46 IST — suite PASS so far: server 23, cloud, smoke m+d, noemoji, research, telegram, flow m+d, zoomfix, camera m+d, reveal, scale. Running onboarding, align, mobile, playthrough.
 - 2026-11-22 16:52 IST — onboarding + align PASS. Prod build verified in fresh /tmp/mcc-fresh (npm ci && npm run build OK; restore-assets wrote 9 webp, byte-identical in dist/assets; ?debug=1 → __mcc undefined, no debug button). Mirror in sync (only PROGRESS.md copied).
 - 2026-11-22 16:57 IST — FULL SUITE PASS (playthrough L1-12 339s, mobile ALL OK). Starting deploy via push_files (26 files, 7 commits).
+- 2026-11-22 16:58 IST — pushed 7 commits to main; head 66316cc (release). Next: verify Railway deploy + live health/assets.
+- 2026-11-22 17:00 IST — DEPLOYED 66316cc: Railway f6108cd3 SUCCESS (intermediate d2003b5 FAILED as expected, half-pushed client). Live /api/health {ok,db}; 9 webp at /assets/*.webp 200 and byte-identical; live bundle index-BY4yw95d.js = fresh build; /api/guilds 200; live ?debug=1 → no __mcc. DONE.
+- 2026-11-22 22:20 IST — START bug hunt (exploratory QA, monkey test, server audit, fix, suite, deploy).
+- 2026-11-22 22:23 IST — server audit DONE: tests/server_fuzz.mjs (14 checks). Bugs fixed: HTML stack page on invalid JSON (app+admin JSON error handlers), JWT uid 1e30 -> 500 (safe int), wallet nonce NUL -> 500, meta:null -> 500, srvApplied huge ids, concurrent first save -> 500 (lock user row), guild donate double-spend 12x with 250 coins (atomic check-and-spend), guild create had no coin check + race (lock + 500 coin check/deduct), join id 1e30 -> 500 (intId), admin ids/page/mission bounds. Next: client QA.
+- 2026-11-27 12:39 IST — RESUME (new worker): client QA next.
+- 12:39 IST — pg cluster data_mcc was broken by box refresh (moved aside, fresh initdb on 5433, start: cd /workspace/pgtest && node_modules/@embedded-postgres/linux-x64/native/bin/pg_ctl -D data_mcc -o '-p 5433' -l /tmp/pg5433.log start). npm ci redone.
+- 12:41 IST — wrote tests/qa.mjs (exploratory sweep, server on :4180 with DB mcc_qa: start see /tmp/qa_server.log cmd). Running.
+- 12:43 IST — QA 390x844 sweep: only season-claim double claim. Code review fixes in src: season-claim guard, buyLand validation (double-tap bought same tile twice / unowned tile checks), deliver rewards banked immediately + S.pendXp (reload during drone flight lost reward), stale NFT uid guards (place/assign/list/unlist), startPlace no longer buys land when building unaffordable (also MARS counted as coins). Next: re-QA + monkey.
+- 12:46 IST — more fixes: spaceport tap/boot replays finale if reload interrupted it (reward was lost), levelups queued during finale now shown after it. tests/monkey.mjs added (90s PASS). Running qa all VPs + monkey 240s seed 7.
+- 12:51 IST — QA all 3 VPs CLEAN, monkey 240s PASS (L12), tests/regress.mjs (7 checks) PASS. Next: full suite via /tmp/suite.sh -> /tmp/suite/summary.txt
+- 13:01 IST — suite running: server..flow_m PASS
+- 13:12 (box UTC) — suite PASS through align; running mobile, regress, monkey, playthrough
+- 13:22 UTC — suite PASS through monkey; playthrough running. Mirror done (11 files), fresh /tmp/mcc-fresh npm ci && build OK.
+- 13:41 UTC — playthrough rerun (first run was killed by the interruption) PLAYTHROUGH PASS. FULL SUITE PASS. Next: deploy push_files.

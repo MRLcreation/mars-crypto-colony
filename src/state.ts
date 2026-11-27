@@ -24,6 +24,7 @@ export interface Tx { id: string; kind: 'topup' | 'game'; label: string; amount:
   status?: 'awaiting' | 'pending' | 'confirming' | 'success' | 'failed' | 'rejected'; hash?: string; net?: string; coins?: number; usdt?: number; from?: string; note?: string; order?: string; qid?: string }
 
 export interface State {
+  pendXp?: number; // delivery XP waiting for the drone to land (applied on the next boot if the page was closed)
   v: number; name: string; coins: number; mars: number; xp: number; level: number;
   items: Record<ItemKey, number>; objects: Obj[]; owned: string[]; nextId: number;
   orders: Order[]; daily: { date: string; prog: Record<string, number>; claimed: Record<string, boolean> };
